@@ -21,6 +21,7 @@ meant "the machine was loaded" as often as "a rule went quadratic", and would ha
 The mutations in test_mutations.py put each known cause back and require the named shape to go red.
 """
 import gc
+import os
 import sys
 import time
 
@@ -36,7 +37,10 @@ BS = chr(92)
 SMALL, LARGE = 20000, 80000
 RATIO_MAX = 8.0          # cpu(80 KB) / cpu(20 KB): linear ~4, quadratic ~16
 RATIO_FLOOR_MS = 10.0    # below this at 80 KB the ratio is clock noise, and the shape is fast anyway
-CEILING_MS = 2000.0      # CPU per call at 80 KB
+# CPU per call at 80 KB. Windows runners are slower and vary run to run: use-many-words measured 2000 and 2031 ms
+# (CI runs 43129248590, 43135316865), passed in the runs after, then 2375-2453 ms on the same guard code that passed
+# a day earlier (45972753983 vs 45744533960). The ratio check still catches superlinear growth there.
+CEILING_MS = 3000.0 if os.name == "nt" else 2000.0
 EARLY_MS = 1000.0        # CPU per call at 20 KB: already catastrophic
 MIN_SAMPLE_MS = 80.0     # accumulate at least this much CPU per measurement (clock granularity ~15.6 ms)
 PRECISE_SAMPLE_MS = 400.0  # the re-measurement when a ratio reads >= RATIO_MAX

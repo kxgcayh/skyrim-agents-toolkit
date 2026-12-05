@@ -200,15 +200,21 @@ def test_a_degraded_hook_canary_is_red(tmp_path, payload):
     assert r.returncode == 1
 
 
-def _setup_documents_below_login_home():
+def _setup_documents_below_login_home(tmp_path):
     """Does setup.sh's Documents folder sit below a home verify-release allow-lists? Off Windows it is below the scrubbed
-    $HOME. On Windows, when PowerShell gives no answer (the test harness's made-up profile -- MEASURED: an empty line),
-    setup writes its C:/Users/<whoami>/Documents fallback; otherwise when the real Documents is not redirected elsewhere."""
+    $HOME. On Windows, when PowerShell gives no answer (a made-up profile with no Documents folder -- MEASURED: an empty
+    line), setup writes its C:/Users/<whoami>/Documents fallback; otherwise when the real Documents is not redirected
+    elsewhere. The probe asks from a fresh empty profile, as verify-release's scrubbed setup does: the test harness's
+    own profile has a Documents folder (libloot needs one), and asking from it skipped this test on every Windows leg
+    (CI run 45972753983)."""
     login = subprocess.run([BASH, "-c", "whoami"], capture_output=True, text=True, timeout=30).stdout.strip()
     docs = ""
     if os.name == "nt":
+        probe_home = tmp_path / "documents-probe-home"
+        probe_home.mkdir()
+        env = dict(os.environ, USERPROFILE=str(probe_home), HOME=str(probe_home))
         docs = subprocess.run(["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('MyDocuments')"],
-                              capture_output=True, text=True, timeout=60).stdout.strip().replace("\\", "/")
+                              capture_output=True, text=True, timeout=60, env=env).stdout.strip().replace("\\", "/")
     return bool(login) and (not docs or docs.lower().startswith(("c:/users/" + login + "/").lower()))
 
 
@@ -217,7 +223,7 @@ def test_the_config_folder_setup_writes_is_allow_listed_in_the_scrubbed_install(
     folder was NOT allow-listed and the six files naming it were reported as leaks. verify-release also validates it
     below C:/Users/<whoami> and, since setup's POSIX fallback (CI run 41891455513), below the scrubbed $HOME. Here the
     test's home is a made-up one, so only those can allow-list the folder setup really wrote."""
-    if not _setup_documents_below_login_home():
+    if not _setup_documents_below_login_home(tmp_path):
         pytest.skip("this machine's Documents folder is not below C:/Users/<whoami>; the precondition does not hold")
     r = _verify(tmp_path, _variant(tmp_path, payload), "--scrubbed")
     assert "allow-listed the config folder" in r.stdout and "NOT allow-listed" not in r.stdout, r.stdout[-4000:]
