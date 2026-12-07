@@ -28,7 +28,9 @@ def test_recycle_refuses_an_uninspectable_descendant(tmp_path, monkeypatch, fail
     else:
         original = os.stat
         def denied(path, *args, **kwargs):
-            if Path(path) == child:
+            # Path.lstat() can also call os.stat on Python 3.11. Let the link
+            # inspection succeed so only the strict metadata read fails.
+            if Path(path) == child and kwargs.get("follow_symlinks", True):
                 raise PermissionError("synthetic unreadable metadata")
             return original(path, *args, **kwargs)
         monkeypatch.setattr(os, "stat", denied)
