@@ -127,5 +127,5 @@ def test_the_cmd_twins_probe_python_when_no_interpreter_is_recorded(tmp_path, na
     assert result.returncode == 0, result.stdout + result.stderr
     assert marker.exists(), "no recorded interpreter prevented the Python fallback probe"
     attempts = marker.read_text().splitlines()
-    assert attempts[0].startswith('-3 -c ') and "(3, 10)" in attempts[0]
+    assert attempts[0].startswith('-3 -c ') and "(3, 11)" in attempts[0]
     assert attempts[-1].startswith('-3 -B '), attempts

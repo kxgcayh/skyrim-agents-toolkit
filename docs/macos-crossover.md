@@ -19,7 +19,7 @@ and MO2 instance on an external volume. Versions of Wine-side tools move; treat 
 
 | Piece | Where | Status |
 |---|---|---|
-| `setup.sh`, the Python and shell tools | macOS, natively | **Measured today**: `setup.sh --game <dir> --agent claude` exits 0, configures the hooks, leaves the game folder untouched. Python 3.9 from Xcode is below the tested 3.10-3.13 |
+| `setup.sh`, the Python and shell tools | macOS, natively | **Measured today**: `setup.sh --game <dir> --agent claude` exits 0, configures the hooks, leaves the game folder untouched. Python 3.9 from Xcode is below the tested 3.11-3.13 |
 | The safety hooks (`.claude/hooks/*.sh`) | macOS, natively, **but only under bash 4.4+** | **Measured today**: the hooks need bash 4.4 for a time-limited child process; on bash 3.2 they cannot run the engine and **refuse every guarded call** (their source returns 126). macOS ships 3.2. See the next section |
 | Codex hooks | macOS, natively, **only under bash 4.4+** | `setup.sh` renders them with `tools/codex-posix-setup.py` (POSIX root, absolute bash 4.4+; Apple's `/bin/bash` 3.2 is refused). A guarded update re-renders them the same way. Linux is not supported |
 | `XEditLib.dll` / `libXEditLib.dylib` (xelib, `skyrim-winner`) | macOS arm64, natively | **Measured 2026-11-11**: xeditlib 1.1.0 bundles native `libXEditLib.dylib` (Free Pascal 3.2.2 arm64 build); runs natively with no `XEDITLIB_PATH` and no CrossOver. Output on staged `Skyrim.esm` + `Update.esm` was identical to Windows `XEditLib.dll` run under CrossOver Wine. Intel Macs / Rosetta and Linux not supported. See `installing-tools.md` |

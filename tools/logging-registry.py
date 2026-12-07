@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only discovery of Skyrim logging controls, with explicit coverage and gaps.
 
-Python 3.10+. YAML uses optional PyYAML; TOML uses tomllib (3.11+) or tomli.
+Python 3.11+. YAML uses optional PyYAML; TOML uses tomllib (3.11+) or tomli.
 No game, DLL, archive, save, log-content, or package-manager operations.
 """
 from __future__ import annotations

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The Python floor is now 3.11 (tested range 3.11-3.13); setup, the guard launchers and the inventory refuse 3.10. Full qualification drops its 3.10 legs (6 suite legs instead of 8; mutation shards run on 3.11), and libloot wheels build and ship for 3.11-3.13 only (the cp310 wheel is gone). The pinned shared core's opencode plugin still probes 3.10 until the core itself moves. `tests/test_fork_python_floor.py` fails a merge that brings a 3.10 floor back.
+
 ## v4.4.1 — 2026-12-05
 
 Merged upstream WingedGuardian/skyrimvr-claude-toolkit 4.4.1 (6b7d8600).

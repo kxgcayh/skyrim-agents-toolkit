@@ -11,7 +11,7 @@ from test_wrapper_python import _install
 
 
 @pytest.mark.parametrize("name", ["skydoctor", "skyguard.sh"])
-@pytest.mark.parametrize("version", [(3, 9), (3, 10)])
+@pytest.mark.parametrize("version", [(3, 10), (3, 11)])
 def test_bash_cli_checks_version_and_disables_manager_installation(tmp_path, name, version):
     probe = tmp_path / "simulate39.py"
     probe.write_text(f"import sys\nsys.version_info={version!r}\nexec(sys.argv[1])\n")
@@ -31,13 +31,13 @@ def test_bash_cli_checks_version_and_disables_manager_installation(tmp_path, nam
                PATH=str(directory) + os.pathsep + os.environ["PATH"])
     result = subprocess.run([BASH, str(install / "tools" / name)], env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0
-    wanted = "COMPATIBLE false" if version < (3, 10) else "CONFIGURED false"
+    wanted = "COMPATIBLE false" if version < (3, 11) else "CONFIGURED false"
     assert wanted in result.stdout, result.stdout + result.stderr
 
 
 @pytest.mark.skipif(os.name != "nt", reason="native CMD wrappers")
 @pytest.mark.parametrize("name", ["skydoctor.cmd", "skyguard.cmd"])
-@pytest.mark.parametrize("version", [(3, 9), (3, 10)])
+@pytest.mark.parametrize("version", [(3, 10), (3, 11)])
 def test_cmd_cli_checks_version_and_disables_manager_installation(tmp_path, name, version):
     probe = tmp_path / "simulate39.py"
     probe.write_text(f"import sys\nsys.version_info={version!r}\nexec(sys.argv[1])\n")
@@ -53,7 +53,7 @@ def test_cmd_cli_checks_version_and_disables_manager_installation(tmp_path, name
     result = subprocess.run([env["COMSPEC"], "/d", "/c", str(install / "tools" / name)],
                             env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0
-    wanted = "COMPATIBLE false" if version < (3, 10) else "CONFIGURED false"
+    wanted = "COMPATIBLE false" if version < (3, 11) else "CONFIGURED false"
     assert wanted in result.stdout, result.stdout + result.stderr
 
 

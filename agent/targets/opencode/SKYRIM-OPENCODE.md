@@ -17,7 +17,7 @@ Unknown tools warn and allow; receipts record every observed occurrence and
 warnings appear at counts 1, 2, 4, 8 and so on. Unsupported approval readers cannot
 authorize bulk save changes. Post receipts do not imply validation succeeded.
 
-Use Python 3.10 or newer. Optional environment settings: `SKYRIM_PYTHON`,
+Use Python 3.11 or newer. Optional environment settings: `SKYRIM_PYTHON`,
 `SKYRIM_NO_PYTHON_FALLBACK=1`, `SKYRIM_OPENCODE_TIMEOUT_S` (default 60 seconds).
 Configure the actual shell in OpenCode itself. The plugin refuses recognized
 mutations when its adapter cannot run. It cannot stop the host skipping a plugin.

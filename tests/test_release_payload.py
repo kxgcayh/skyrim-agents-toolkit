@@ -739,7 +739,7 @@ def test_the_libloot_wheels_and_their_gpl_source_must_ship_and_match(tmp_path):
     """4.1 review: the payload gate asserts the libloot binaries and the source pack the licence requires beside them."""
     import hashlib
     mod = _mod()
-    for sub, name, data in (("wheels", "libloot-0.29.7-cp310-cp310-win_amd64.whl", b"wheel"),
+    for sub, name, data in (("wheels", "libloot-0.29.7-cp311-cp311-win_amd64.whl", b"wheel"),
                             ("source", "libloot-0.29.7-abc-source.tar.gz", b"pack")):
         folder = tmp_path / "tools" / "libloot" / sub
         folder.mkdir(parents=True)

@@ -29,9 +29,9 @@ import subprocess
 import sys
 import unicodedata
 
-# Plan 8 T6 fix round 1 (review M2): the tested range is 3.10-3.13 (user ruling 2026-10-05), so 3.10 is the floor
-# the inventory reports and the authorization parser accepts. The shared harness and engine require 3.10+.
-PYTHON_FLOOR = (3, 10)
+# The tested range is 3.11-3.13 (user ruling 2026-12-07; was 3.11-3.13 from 2026-10-05), so 3.11 is the floor
+# the inventory reports and the authorization parser accepts. The shared harness and engine require 3.11+.
+PYTHON_FLOOR = (3, 11)
 RUNTIMES = ("python", "git", "node")
 LAUNCH_TIMEOUT = 10
 
@@ -58,7 +58,7 @@ _VERIFY = "before running it, check that `Get-FileHash <file> -Algorithm SHA256`
 # Steps for the USER to follow: a download plus its hash, never a package-manager command (an agent reading these must
 # not find a command to run; tests/test_no_host_installs_in_new_files.py holds this file to that).
 MANUAL_STEPS = {
-    "python": "Install Python 3.12.10 (inside the tested 3.10-3.13 range): download python-3.12.10-amd64.exe from "
+    "python": "Install Python 3.12.10 (inside the tested 3.11-3.13 range): download python-3.12.10-amd64.exe from "
               "https://www.python.org/ftp/python/3.12.10/ -- " + _VERIFY
               + "67b5635e80ea51072b87941312d00ec8927c4db9ba18938f7ad2d27b328b95fb -- run it and tick "
               "'Add python.exe to PATH'. Then open a new terminal.",

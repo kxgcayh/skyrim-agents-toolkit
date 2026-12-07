@@ -1,5 +1,5 @@
 # Generated from a pip dry-run report; all transitive versions and wheel hashes frozen.
-# Python 3.10-3.13 (the tested range); refresh: docs/harness-integrations.md
+# Python 3.11-3.13 (the tested range); refresh: docs/harness-integrations.md
 # input-sha256: 962b43a2514fd7150162a1dc5c2bf17de7fa75f1c8bc7da938b8558e7b7be22a
 
 lz4==4.4.5 \

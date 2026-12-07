@@ -79,7 +79,7 @@ or writes the live profile. Local app lists may be older than GitHub's lists, so
 ## libloot
 
 libloot is the library LOOT is built on (GPL-3.0-or-later, by the LOOT Team). The toolkit ships it as wheels for
-Python 3.10-3.13 on Windows x64 in `tools/libloot/wheels/`, built by `.github/workflows/libloot-wheels.yml` from the
+Python 3.11-3.13 on Windows x64 in `tools/libloot/wheels/`, built by `.github/workflows/libloot-wheels.yml` from the
 upstream commit in `tools/libloot/PROVENANCE.json`, with the complete corresponding source in `tools/libloot/source/`
 (see `tools/libloot/NOTICE.md`). The loader refuses a wheel that is not listed in `SHA256SUMS` or does not match it,
 and re-checks the unpacked copy against the wheel's own file hashes on every run.

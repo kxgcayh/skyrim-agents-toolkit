@@ -12,10 +12,10 @@ if [ -n "${FAKE_PYTHON_EXE:-}" ]; then
     case "$*" in
         *sys.executable*) printf '%s\r\n' "$FAKE_PYTHON_EXE"; exit 0 ;;
         # Model the minimum-version probe as well as the displayed version.
-        *"(3,10)"*|*"(3, 10)"*)
+        *"(3,11)"*|*"(3, 11)"*)
             [ -n "${FAKE_PYTHON_OLD:-}" ] && exit 1
             IFS=. read -r major minor rest <<< "${FAKE_PYTHON_VERSION:-3.99.0}"
-            (( major > 3 || (major == 3 && minor >= 10) )); exit $? ;;
+            (( major > 3 || (major == 3 && minor >= 11) )); exit $? ;;
         *version_info*)   exit 0 ;;
         *--version*)      echo "Python ${FAKE_PYTHON_VERSION:-3.99.0} (shim)"; exit 0 ;;
     esac

@@ -153,7 +153,7 @@ python tools/loot_advisor.py [--json] [--offline] [--userlist PATH]   # LOOT's o
 python tools/loot_advisor.py --from-app [DIR] --propose [DIR]  # SE/AE proposal outside the profile; never applies it
 ```
 
-It asks libloot (LOOT's own library; wheels ship for Python 3.10-3.13 on Windows x64, elsewhere
+It asks libloot (LOOT's own library; wheels ship for Python 3.11-3.13 on Windows x64, elsewhere
 `python tools/libloot/build.py build`) for the order LOOT would sort the active plugins into, the fewest plugins
 that order moves, and the masterlist's messages: warnings, dirty plugins (ITM / deleted-reference counts and the
 cleaner to use), requirements that are missing and incompatibilities that are both active. The masterlist is the

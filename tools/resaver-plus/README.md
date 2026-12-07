@@ -23,7 +23,7 @@ on your machine.
   `winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --version 17.14.39 --no-upgrade`,
   then add the workload in the Visual Studio Installer. Winget lists this tested version (checked 2026-10-25).
   It is several GB.
-- Python 3.10+ (the toolkit already needs it).
+- Python 3.11+ (the toolkit already needs it).
 
 Tested with VS Build Tools 17.14.39 / MSBuild 17.14.51, MSVC 19.44.35228 (toolset 14.44.35207), CMake 3.31.6-msvc6,
 Windows SDK 10.0.26100.0. `setup.sh` reports what it detects against these; `build.py` records what it used.

@@ -142,7 +142,7 @@ RELOCK_RETRY_MUTATIONS += [pytest.param("tools/skyguard/lock.py",
 
 CLI_FLOOR_MUTATIONS = [pytest.param(path, before, after, "tests/test_cli_python_floor.py::" + test,
     id="cli-floor-" + name) for path, before, after, test, name in (
-    ("tools/skydoctor", "sys.version_info[:2] >= (3, 10)", "sys.version_info[:2] >= (3, 8)",
+    ("tools/skydoctor", "sys.version_info[:2] >= (3, 11)", "sys.version_info[:2] >= (3, 8)",
      "test_bash_cli_checks_version_and_disables_manager_installation", "doctor-minimum"),
     ("tools/skydoctor", "export PYTHON_MANAGER_AUTOMATIC_INSTALL=false", "export PYTHON_MANAGER_AUTOMATIC_INSTALL=true",
      "test_bash_cli_checks_version_and_disables_manager_installation", "no-auto-install"),
@@ -2724,10 +2724,10 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + PROBE_RESULT_MUTATIONS + ANSI_C_MUTATIONS + 
     ),
     pytest.param(
         "setup.sh",
-        "if $c -c 'import sys; sys.exit(0 if sys.version_info[:2]>=(3,10) else 1)' >/dev/null 2>&1; then",
+        "if $c -c 'import sys; sys.exit(0 if sys.version_info[:2]>=(3,11) else 1)' >/dev/null 2>&1; then",
         "if $c -c 'import sys; sys.exit(0 if sys.version_info[:2]>=(3,0) else 1)' >/dev/null 2>&1; then",
-        'tests/test_python_path.py::test_setup_refuses_a_python_older_than_3_10',
-        id="setup-accepts-python-older-than-3-10",
+        'tests/test_python_path.py::test_setup_refuses_a_python_older_than_3_11',
+        id="setup-accepts-python-older-than-3-11",
     ),
     pytest.param(
         ".claude/hooks/protect-bash.sh",
@@ -7201,7 +7201,7 @@ _T10 = [
      "        run: python -B tests/run_harness_tests.py tests/test_skyguard_timing.py",
      "        run: SKYGUARD_LOAD_TEST=1 python -B tests/run_harness_tests.py tests/test_skyguard_timing.py",
      _WT + "test_the_load_test_never_runs_in_ci_and_the_deadline_tests_run_on_both_legs"),
-    ("t10-wf-python-range-short", ".github/workflows/full-qualification.yml", '        python: ["3.10", "3.11", "3.12", "3.13"]',
+    ("t10-wf-python-range-short", ".github/workflows/full-qualification.yml", '        python: ["3.11", "3.12", "3.13"]',
      '        python: ["3.11"]', _WT + "test_the_behavior_matrix_is_both_oses_times_the_tested_pythons"),
     ("t10-wf-collect-tripwire-dropped", ".github/workflows/full-qualification.yml",
      '          python scripts/check_ci_leg.py collect collect.log --leg "$RUNNER_OS"', "          true",
@@ -8368,14 +8368,14 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      "p8int-state-replace-retries"),
 ]]
 # T6 fix round 1 (review T6-review.md): I1 the fence scan is linear, M1 the reaper holds its target by reference,
-# M2 the Python floor is 3.10, M4 the judge reads the whole MCP name, and the pricing extractor selects the same way.
+# M2 the Python floor is 3.11 (was 3.10 until 2026-12-07), M4 the judge reads the whole MCP name, and the pricing extractor selects the same way.
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
     (_P8P, "            end = _next_closer(closers, i, m.group(1))\n",
      "            end = next((j for j in range(i + 1, len(lines)) if _next_closer(closers, j - 1, m.group(1)) == j), None)\n",
      _P8PT + "test_a_worst_case_file_at_the_read_cap_renders_fast[never-closing-openers]", "p8t6-fix1-fence-scan-rescans"),
-    ("tools/inventory-runtimes.py", "PYTHON_FLOOR = (3, 10)\n", "PYTHON_FLOOR = (3, 8)\n",
-     "tests/test_inventory_runtimes.py::test_the_floor_is_the_tested_range_3_10", "p8t6-fix1-python-floor-3-8"),
-    ("SETUP_PROMPT.txt", "Python.Python.3.<minor> (3.10 or newer) for python", "Python.Python.3.<minor> for python",
+    ("tools/inventory-runtimes.py", "PYTHON_FLOOR = (3, 11)\n", "PYTHON_FLOOR = (3, 8)\n",
+     "tests/test_inventory_runtimes.py::test_the_floor_is_the_tested_range_3_11", "p8t6-fix1-python-floor-3-8"),
+    ("SETUP_PROMPT.txt", "Python.Python.3.<minor> (3.11 or newer) for python", "Python.Python.3.<minor> for python",
      "tests/test_setup_prompt.py::test_the_python_floor_is_stated_the_same_everywhere", "p8t6-fix1-prompt-omits-floor"),
     ("tools/skyguard/mcp_rules.py",
      '    return len(parts) >= 3 and parts[0] == "mcp" and is_devbench_server("__".join(parts[1:]))',
@@ -8542,8 +8542,8 @@ _T7 = [
      "t7-jdk-below-17-is-old"),
     ("setup.sh", "            elif ! which javac >/dev/null 2>&1; then", "            elif false; then",
      _T7S + 'test_the_jdk_check[openjdk version "21.0.12" 2026-07-15-False-No javac]', "t7-jre-without-javac-said"),
-    ("setup.sh", "        3.10|3.11|3.12|3.13) echo", "        3.10|3.11|3.12|3.13|3.14) echo",
-     _T7S + "test_the_python_range_message[3.14.0-outside the tested range 3.10-3.13 (newer than tested)]",
+    ("setup.sh", "        3.11|3.12|3.13) echo", "        3.11|3.12|3.13|3.14) echo",
+     _T7S + "test_the_python_range_message[3.14.0-outside the tested range 3.11-3.13 (newer than tested)]",
      "t7-python-tested-range"),
     # the instruction budget
     ('setup.sh', '    [ "$DOC_BYTES" -gt "$INSTRUCTION_BUDGET" ] || continue', "    continue",
@@ -10530,8 +10530,8 @@ MUTATIONS += [pytest.param("tools/skyguard/self_rules.py", "    cache = _StoreCa
 # 2026-10-31 the part runs as shards: dropping one shard row is a slice of the gate nobody runs.
 MUTATIONS += [
     pytest.param(".github/workflows/full-qualification.yml",
-                 '          - {os: ubuntu-latest, python: "3.10", part: mutations, shard: 2, shards: 2}',
-                 '          # - {os: ubuntu-latest, python: "3.10", part: mutations, shard: 2, shards: 2}',
+                 '          - {os: ubuntu-latest, python: "3.11", part: mutations, shard: 2, shards: 2}',
+                 '          # - {os: ubuntu-latest, python: "3.11", part: mutations, shard: 2, shards: 2}',
                  "tests/test_workflows.py::test_the_mutation_gate_is_sharded_and_summed",
                  id="ci-mutation-part-dropped"),
     pytest.param("scripts/check_ci_leg.py", "        spec = dict(spec, **spec[\"parts\"][part])", "        pass",

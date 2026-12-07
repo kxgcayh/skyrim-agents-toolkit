@@ -6,7 +6,7 @@ publication policy. The gateway does not observe gameplay, sort or activate plug
 
 ## Install and verify
 
-Windows x64, Python 3.10 or newer and .NET Runtime 10 are required. The .NET 10 SDK the core tools
+Windows x64, Python 3.11 or newer and .NET Runtime 10 are required. The .NET 10 SDK the core tools
 need includes that runtime. It must already be installed; setup reports a missing prerequisite without
 installing system software. Node and the toolkit's separately installed xeditlib are required for independently
 validating writes. Read `docs/installing-tools.md` for those tools.

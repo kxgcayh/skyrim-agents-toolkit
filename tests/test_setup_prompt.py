@@ -126,12 +126,12 @@ def test_the_authorization_form_lists_exactly_the_parsers_allowlist():
 
 
 def test_the_python_floor_is_stated_the_same_everywhere():
-    """Review M2: the floor the parser enforces is the one the skill and ADAPTING.md state (3.10: the tested range)."""
+    """Review M2: the floor the parser enforces is the one the skill and ADAPTING.md state (3.11: the tested range)."""
     spec = importlib.util.spec_from_file_location("inventory_runtimes", REPO / "tools" / "inventory-runtimes.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     floor = "{}.{}".format(*mod.PYTHON_FLOOR)
-    assert floor == "3.10"
+    assert floor == "3.11"
     skill = (REPO / "agent" / "skills" / "toolkit-setup" / "SKILL.md").read_text(encoding="utf-8")
     assert "for `python` ({} or newer,".format(floor) in skill
     assert "means a Python {} or newer interpreter".format(floor) in (REPO / "ADAPTING.md").read_text(encoding="utf-8")

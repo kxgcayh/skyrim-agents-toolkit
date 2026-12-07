@@ -9,7 +9,7 @@ prints at most two excerpts of the matching Markdown sections, resolved fresh fr
   python3 tools/doc_lookup.py --hook claude|codex             hook payload on stdin; hook JSON or nothing
 
 Advisory only: it decides nothing and always exits 0. Contract: skyrim-workspace/scratch/doc-injection/CONTRACT.md.
-Python 3.10+, stdlib only.
+Python 3.11+, stdlib only.
 """
 import hashlib
 import json

@@ -4,7 +4,7 @@
 
 ## Run and refresh
 
-Python 3.10+ is required. JSON, INI-style files and PSC need no extra packages. YAML requires PyYAML; TOML requires Python 3.11+ or tomli. Missing parsers produce explicit unsupported-file rows. Nothing is installed automatically.
+Python 3.11+ is required. JSON, INI-style files and PSC need no extra packages. YAML requires PyYAML; TOML requires Python 3.11+ or tomli. Missing parsers produce explicit unsupported-file rows. Nothing is installed automatically.
 
 ```text
 python tools/logging-registry.py scan --game-root <game> --config-dir <user-config> --plugins-txt <plugins.txt> --output-dir <reports>/current

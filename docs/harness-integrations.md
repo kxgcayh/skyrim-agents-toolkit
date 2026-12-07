@@ -84,7 +84,7 @@ This does not change guard-engine configuration or generate new agent instructio
 `npm ci --ignore-scripts --no-audit --no-fund`; never use global npm for this project.
 
 `requirements.lock` freezes direct/transitive versions and every non-yanked wheel hash, so it installs on
-Python 3.10 through 3.13 (Windows x64, Linux x64 and arm64). Provision in an isolated virtual environment or container:
+Python 3.11 through 3.13 (Windows x64, Linux x64 and arm64). Provision in an isolated virtual environment or container:
 
 ```text
 python -m pip install --only-binary=:all: --require-hashes -r requirements.lock

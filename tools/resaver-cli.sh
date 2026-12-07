@@ -69,11 +69,11 @@ esac
 _python() {
   PY=()
   for candidate in python python3; do
-    if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' >/dev/null 2>&1; then
+    if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' >/dev/null 2>&1; then
       PY=("$candidate"); return 0
     fi
   done
-  if py -3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' >/dev/null 2>&1; then PY=(py -3); return 0; fi
+  if py -3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' >/dev/null 2>&1; then PY=(py -3); return 0; fi
   return 1
 }
 case "${1:-}" in
@@ -81,12 +81,12 @@ case "${1:-}" in
     printf '{"ok":true,"backend":"%s","choices":["java","native"],"default":"java"}\n' "$BACKEND"
     exit 0 ;;
   verify-native)
-    _python || { echo '{"ok":false,"error":"Python 3.10+ required for the native backend"}'; exit 1; }
+    _python || { echo '{"ok":false,"error":"Python 3.11+ required for the native backend"}'; exit 1; }
     "${PY[@]}" -B "$HERE/resaver_native.py" --verify
     [ $? -eq 0 ] && exit 0 || exit 1 ;;
 esac
 if [ "$BACKEND" = native ]; then
-  _python || { echo '{"ok":false,"error":"Python 3.10+ required for the native backend"}'; exit 1; }
+  _python || { echo '{"ok":false,"error":"Python 3.11+ required for the native backend"}'; exit 1; }
   if [ "${1:-}" = verify ]; then
     "${PY[@]}" -B "$HERE/resaver_native.py" --verify
     [ $? -eq 0 ] && exit 0 || exit 1
@@ -218,12 +218,12 @@ JDK_ID=$(java -version 2>&1) || { echo '{"ok":false,"error":"java unavailable"}'
 COMPILER_ID=$(javac -version 2>&1) || { echo '{"ok":false,"error":"javac unavailable; refusing unverified cached code"}'; exit 1; }
 PY=()
 for candidate in python python3; do
-  if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' >/dev/null 2>&1; then
+  if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' >/dev/null 2>&1; then
     PY=("$candidate"); break
   fi
 done
-if [ "${#PY[@]}" -eq 0 ] && py -3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' >/dev/null 2>&1; then PY=(py -3); fi
-if [ "${#PY[@]}" -eq 0 ]; then echo '{"ok":false,"error":"Python 3.10+ required for verified compilation cache"}'; exit 1; fi
+if [ "${#PY[@]}" -eq 0 ] && py -3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' >/dev/null 2>&1; then PY=(py -3); fi
+if [ "${#PY[@]}" -eq 0 ]; then echo '{"ok":false,"error":"Python 3.11+ required for verified compilation cache"}'; exit 1; fi
 BASH_PATH="$BASH"
 if command -v cygpath >/dev/null 2>&1; then BASH_PATH=$(cygpath -w "$BASH_PATH"); fi
 exec "${PY[@]}" -B "$HERE/resaver_cli_cache.py" --tool "$TOOL" --classpath "$CP" --bash "$BASH_PATH" \

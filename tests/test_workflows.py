@@ -15,7 +15,7 @@ from conftest import REPO
 
 yaml = pytest.importorskip("yaml")
 WF = REPO / ".github" / "workflows"
-TESTED_PYTHONS = ["3.10", "3.11", "3.12", "3.13"]     # user ruling 2026-10-05: the tested range
+TESTED_PYTHONS = ["3.11", "3.12", "3.13"]     # user ruling 2026-12-07: the tested range (floor 3.11)
 
 
 def _load(name):

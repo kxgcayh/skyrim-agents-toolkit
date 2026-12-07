@@ -591,7 +591,7 @@ def test_fallback_chain_matches_the_claude_wrappers():
     # and the Store alias is tried last in both
     assert ps.index("if ($null -ne $alias -and") > ps.index("$script:PyPosix)")
     assert claude.index('if [ -n "$PY_ALIAS" ] && py_good') > claude.index("/usr/local/bin/python3")
-    # the same acceptance test: >= 3.10 and the engine's own --selftest nonce. The PowerShell entry checks
-    # the version in its own process; the bash chain in ONE (run.py --selftest refuses < 3.10 itself).
-    assert "sys.version_info[:2] >= (3, 10)" in ps and "--selftest" in ps
+    # the same acceptance test: >= 3.11 and the engine's own --selftest nonce. The PowerShell entry checks
+    # the version in its own process; the bash chain in ONE (run.py --selftest refuses < 3.11 itself).
+    assert "sys.version_info[:2] >= (3, 11)" in ps and "--selftest" in ps
     assert "--selftest" in claude and "version_info" not in claude

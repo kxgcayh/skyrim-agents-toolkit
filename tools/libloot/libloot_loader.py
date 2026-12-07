@@ -80,7 +80,7 @@ def wheel(shipped: Path = WHEELS, built: Path = BUILT, want: str | None = None) 
     if sys.platform == "win32":
         found += [(p, shipped) for p in _candidates(shipped, lambda plat: plat == SHIPPED_PLATFORM, want)]
     if not found:
-        where = "the shipped wheels cover Python 3.10-3.13 on Windows x64" if sys.platform == "win32" else \
+        where = "the shipped wheels cover Python 3.11-3.13 on Windows x64" if sys.platform == "win32" else \
             "the shipped wheels are Windows-only"
         raise Unavailable("no libloot %s wheel for Python %d.%d here (%s); build one with `python "
                           "tools/libloot/build.py build` (needs Rust; about a minute)"
