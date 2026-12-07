@@ -24,12 +24,50 @@ concurrency:
 # inside a `run:` script as ${{ }}: they reach the shell through env, so a crafted tag name is data, not code.
 
 jobs:
+  # Nothing builds or attests until the input is a release tag on the default branch: a dispatch naming a branch stops here.
+  tag-check:
+    name: The input is a vX.Y.Z tag whose commit is on the default branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          # master upstream, main on this fork (as in the workflow safety step below).
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$REF_NAME}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::'$tag' is not a vX.Y.Z release tag"; exit 1; }
+          sha=$(git rev-parse --verify "refs/tags/$tag^{commit}") || { echo "::error::no tag $tag"; exit 1; }
+          git merge-base --is-ancestor "$sha" "refs/remotes/origin/$BASE" || { echo "::error::$tag is not on $BASE"; exit 1; }
+
+  # The optional ToolkitProbe DLL, built on Windows from the tag's commit and attested. A tag that does not
+  # build it publishes nothing: the release job needs this one.
+  probe:
+    needs: tag-check
+    uses: ./.github/workflows/toolkit-probe.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      ref: ${{ github.event.inputs.tag || github.ref_name }}
+
   release:
     name: Publish GitHub Release
+    needs: probe
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -67,9 +105,9 @@ jobs:
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
-      # WORKFLOW SAFETY. The checkout is the tag's commit, that commit is on master (a tag on a side branch
+      # WORKFLOW SAFETY. The checkout is the tag's commit, that commit is on the default branch (a tag on a side branch
       # would publish code nobody merged), and the CHANGELOG has a section for this version.
-      - name: Workflow safety -- the tag's commit is checked out, is on master, and has a CHANGELOG section
+      - name: Workflow safety -- the tag's commit is checked out, is on the default branch, and has a CHANGELOG section
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           SHA: ${{ steps.tag.outputs.sha }}
@@ -87,7 +125,7 @@ jobs:
             || { echo "::error::CHANGELOG.md has no section for $TAG"; exit 1; }
           # Entries still under an Unreleased heading above that section would ship without appearing in the notes.
           python -B scripts/check_changelog_release.py "$TAG" || { echo "::error::CHANGELOG.md is not ready for $TAG"; exit 1; }
-          echo "$TAG = $SHA, on master, CHANGELOG section present"
+          echo "$TAG = $SHA, on $BASE, CHANGELOG section present"
 
       # The zip is built from the tag's COMMITTED objects (never the checkout), and FIRST: nothing has written
       # into the checkout yet, so the builder's dirty-tree tripwire is live (CI never passes --allow-dirty).
@@ -123,6 +161,43 @@ jobs:
           VERIFY_REQUIRE_LEAK_TOKENS: "1"
         run: bash tools/verify-release.sh --local "$ZIP" --scrubbed --expect-commit "$SHA" --tag "$TAG"
 
+      - name: Bind release provenance to the tag and commit
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          SHA: ${{ steps.tag.outputs.sha }}
+        run: |
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$GITHUB_SHA" == "$SHA" ]] || {
+            echo "::error::Run the release workflow on $TAG so its provenance names the tagged source."
+            exit 1
+          }
+
+      - name: Attest the verified toolkit ZIP
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ env.ZIP }}
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: ToolkitProbe
+          path: ${{ runner.temp }}/probe
+
+      # The package's own receipt must name the tag's commit: never attach a DLL built from anything else.
+      - name: ToolkitProbe.zip was built from the tag's commit
+        env:
+          SHA: ${{ steps.tag.outputs.sha }}
+        run: |
+          set -euo pipefail
+          PROBE="$RUNNER_TEMP/probe/ToolkitProbe.zip"
+          python -B - "$PROBE" "$SHA" <<'PY'
+          import json, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              receipt = json.loads(z.read('build-receipt.json'))
+              assert 'Data/SKSE/Plugins/ToolkitProbe.dll' in z.namelist(), 'no DLL in the package'
+          assert receipt['sourceCommit'] == sys.argv[2], ('built from', receipt['sourceCommit'], 'not', sys.argv[2])
+          print('ToolkitProbe.zip receipt names', receipt['sourceCommit'])
+          PY
+          echo "PROBE=$PROBE" >> "$GITHUB_ENV"
+
       - name: Extract this version's changelog section
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -148,4 +223,4 @@ jobs:
           gh release create "$TAG" \
             --title "$TAG" \
             --notes-file "$RUNNER_TEMP/RELEASE_NOTES.md" \
-            "$ZIP"
+            "$ZIP" "$PROBE"

@@ -104,6 +104,56 @@ def test_a_partly_recycled_prune_leaves_the_vault_prunable(setup):  # noqa: F811
     assert tombs and not tombs & {i for o in refused for i in o["record_ids"]}, "a refused archive keeps its restore receipts"
 
 
+def _tombs(cfg):
+    return {p.stem for p in (Path(cfg["backup_archive"]["destination"]) / "retired").glob("*.json")}
+
+
+def test_an_archive_the_recycler_took_but_called_failed_is_retired(setup):  # noqa: F811
+    """Its call failed after the move: the archive is gone, so its receipts are tombstoned, or the vault could never be
+    pruned again (every later plan reads its missing archive as a failed checksum)."""
+    cfg, rows = _two_objects(setup)
+    doc = b.prune_plan(cfg)
+
+    def took_then_failed(paths):
+        for p in paths:
+            Path(p).unlink()
+        return {p: "the shell reported an error after the move" for p in paths}
+    with pytest.raises(b.Refused, match="failed/left in place"):
+        b.prune(doc, cfg, b.digest(doc), recycler=took_then_failed)
+    assert _tombs(cfg) == {i for o in doc["objects"] for i in o["record_ids"]}
+    b.prune_plan(cfg)                                    # no "vault verification incomplete"
+
+
+def test_an_archive_still_on_disk_keeps_its_receipts_whatever_the_recycler_said(setup):  # noqa: F811
+    cfg, rows = _two_objects(setup)
+    doc = b.prune_plan(cfg)
+    with pytest.raises(b.Refused, match="reported recycled but still present"):
+        b.prune(doc, cfg, b.digest(doc), recycler=lambda paths: {p: None for p in paths})
+    assert not _tombs(cfg), "an archive still on disk was tombstoned"
+
+
+def test_an_archive_whose_state_cannot_be_read_counts_as_still_there(setup, monkeypatch):  # noqa: F811
+    """A share that dropped: lstat fails with something other than "not found". Its receipts must stay."""
+    cfg, rows = _two_objects(setup)
+    doc = b.prune_plan(cfg)
+    real = b.os.lstat
+
+    def flaky(path, *a, **k):
+        if str(path).endswith(".zip"):
+            raise PermissionError("the network share dropped")
+        return real(path, *a, **k)
+
+    def share_drops(paths):                      # only from the recycle on: everything before ran normally
+        monkeypatch.setattr(b.os, "lstat", flaky)
+        return {p: "share unavailable" for p in paths}
+    with pytest.raises(b.Refused, match="failed/left in place"):
+        b.prune(doc, cfg, b.digest(doc), recycler=share_drops)
+    monkeypatch.setattr(b.os, "lstat", real)
+    assert not _tombs(cfg)
+    dest = Path(cfg["backup_archive"]["destination"])
+    assert list((dest / "retired").glob("*.pending")), "an uncertain outcome keeps its recovery marker"
+
+
 def test_a_stale_partial_archive_is_explained(setup):  # noqa: F811
     source, cfg, recycler = setup
     doc = b.plan(cfg)
@@ -344,3 +394,77 @@ def test_missing_dotnet_is_named(tmp_path, monkeypatch):
     args = SimpleNamespace(root=str(tmp_path), mo2_instance="x", plugins_txt=None, config_dir=None)
     with pytest.raises(Refusal, match="Could not run dotnet"):
         hc_setup.setup(args)
+
+
+class _Killed(BaseException):
+    pass
+
+
+def _interrupted_prune(cfg):
+    """The recycler takes every archive, then the process dies before any tombstone is written."""
+    doc = b.prune_plan(cfg)
+
+    def took_then_died(paths):
+        for p in paths:
+            Path(p).unlink()
+        raise _Killed()
+    with pytest.raises(_Killed):
+        b.prune(doc, cfg, b.digest(doc), recycler=took_then_died)
+    return doc
+
+
+def test_an_interrupted_prune_leaves_the_vault_prunable_and_the_next_prune_finalizes_it(setup):  # noqa: F811
+    cfg, rows = _two_objects(setup)
+    doc = _interrupted_prune(cfg)
+    dest = Path(cfg["backup_archive"]["destination"])
+    assert not _tombs(cfg) and list((dest / "retired").glob("*.pending"))
+    states = {r["id"]: r["state"] for r in b.review(cfg, budget=float("inf"))}
+    assert all(states[i] == "retired" for o in doc["objects"] for i in o["record_ids"]), states
+    again = b.prune_plan(cfg)                           # never "vault verification incomplete"
+    b.prune(again, cfg, b.digest(again), recycler=lambda paths: {p: None for p in paths})
+    assert _tombs(cfg) == {i for o in doc["objects"] for i in o["record_ids"]}
+    assert all(r["state"] == "retired" and not r.get("pending") for r in b.review(cfg, budget=float("inf"))
+               if r["id"] in _tombs(cfg)), "an earlier run's marker is inert once its tombstone exists"
+
+
+def test_a_pending_record_whose_declaration_was_withdrawn_is_never_retired(setup):  # noqa: F811
+    cfg, rows = _two_objects(setup)
+    doc = _interrupted_prune(cfg)
+    cfg["backup_archive"]["obsolete"] = {}                # the user withdrew the declarations
+    rows = b.review(cfg, budget=float("inf"))
+    assert any(r["state"] == "failed" and "stale pending" in r["reason"] for r in rows), rows
+    assert not _tombs(cfg)
+
+
+def test_an_unreadable_pending_record_is_named_not_a_crash(setup):  # noqa: F811
+    cfg, rows = _two_objects(setup)
+    _interrupted_prune(cfg)
+    marker = next((Path(cfg["backup_archive"]["destination"]) / "retired").glob("*.pending"))
+    marker.write_text("", encoding="utf-8")              # a power loss after the replace
+    rows = b.review(cfg, budget=float("inf"))
+    assert any(r["state"] == "failed" and "unreadable" in r["reason"] and marker.name in r["reason"] for r in rows)
+
+
+def test_an_unreachable_vault_never_turns_a_pending_record_into_a_retirement(setup):  # noqa: F811
+    """A share that is not mounted also says "file not found" for the archive: that is "cannot tell", never "gone"."""
+    cfg, rows = _two_objects(setup)
+    _interrupted_prune(cfg)
+    dest = Path(cfg["backup_archive"]["destination"])
+    (dest / "objects").rename(dest / "objects-unmounted")
+    rows = b.review(cfg, budget=float("inf"))
+    assert any(r["state"] == "failed" and "vault not reachable" in r["reason"] for r in rows), rows
+    with pytest.raises(b.Refused, match="verification incomplete"):
+        b.prune_plan(cfg)
+    assert not _tombs(cfg)
+
+
+def test_a_finished_prune_leaves_no_pending_records(setup):  # noqa: F811
+    cfg, rows = _two_objects(setup)
+    doc = b.prune_plan(cfg)
+
+    def took(paths):
+        for p in paths:
+            Path(p).unlink()
+        return {p: None for p in paths}
+    b.prune(doc, cfg, b.digest(doc), recycler=took)
+    assert not list((Path(cfg["backup_archive"]["destination"]) / "retired").glob("*.pending"))

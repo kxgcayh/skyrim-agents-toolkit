@@ -10,9 +10,7 @@ Windows, `py -3` or `python`. Use whichever one starts on this machine.
 
 **Which entry to call.** Your adapter calls `python tools/skyguard/run.py neutral pre-tool` for tool execution gating (the contract in
 section 4; the template in section 6 calls it for you) and `python tools/skyguard/run.py neutral session-start` at session start. `python tools/agent-harness.py check` reads the shared
-Action v1 format instead: use it for a read-only policy preview and the save recovery commands below. Upgrading an
-install that has its own pre-tool hook handlers is covered in
-[docs/upgrading-native-hooks.md](docs/upgrading-native-hooks.md).
+Action v1 format instead: use it for a read-only policy preview and the save recovery commands below.
 
 ## The Action v1 entry: preview and save recovery
 

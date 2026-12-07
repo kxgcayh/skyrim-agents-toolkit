@@ -114,6 +114,7 @@ def test_on_swaps_opencomposite_and_enables_the_null_driver_then_off_restores_by
     before = snapshot(tree)
     assert tree["mod"].main(["on"]) == 0
     assert tree["dll"].read_bytes() == VALVE_BYTES
+    assert tree["controls"].read_bytes() == b"turn_speed 216\r\nmouse_enabled 0\r\n"
     s = json.loads(tree["settings"].read_text(encoding="utf-8"))
     assert s["driver_null"]["enable"] is True and s["steamvr"]["forcedDriver"] == "null"
     assert s["steamvr"]["activateMultipleDrivers"] is False and s["driver_oculus"]["enable"] is False
@@ -179,6 +180,9 @@ def test_backups_are_taken_and_recorded_before_the_first_change(tree, monkeypatc
     monkeypatch.setattr(mod, "write_text_atomic", spy)
     assert mod.main(["on"]) == 0
     assert dict(seen["files"])[str(tree["dll"])] == OC_BYTES
+    assert dict(seen["files"])[str(tree["controls"])] == b"turn_speed 216\r\nmouse_enabled 1\r\n"
+    entry = next(e for e in mod.load_state()["files"] if e["path"] == str(tree["controls"]))
+    assert entry["applied_sha256"] == mod.sha(tree["controls"])
 
 
 def test_a_failure_midway_restores_both_files(tree, monkeypatch, capsys):
@@ -266,6 +270,92 @@ def test_emu_needs_a_fetch_swaps_the_driver_and_is_restored_by_off(tree, capsys)
     assert snapshot(tree) == before
 
 
+def test_a_steamvr_update_during_the_session_is_kept_not_downgraded(tree, capsys):
+    """4.3.2: SteamVR updates itself while Steam is open (background sessions need it open), replacing the swapped-in
+    driver and writing a new signature. `off` keeps those newer stock files and restores everything else."""
+    mod = tree["mod"]
+    mod.main(["on"])
+    fetch_package(tree)
+    stock_manifest = tree["manifest"].read_bytes()
+    _steamvr_build(tree, "27046144")
+    assert mod.main(["emu", "on"]) == 0
+    tree["null"].write_bytes(b"stock null driver, newer build")       # what the update wrote
+    tree["sig"].write_bytes(b"signature of the newer build")
+    _steamvr_build(tree, "27046145")
+    assert mod.main(["off"]) == 0
+    assert tree["null"].read_bytes() == b"stock null driver, newer build"
+    assert tree["sig"].read_bytes() == b"signature of the newer build"
+    assert tree["manifest"].read_bytes() == stock_manifest, "a file the update did not touch goes back to stock"
+    assert "updated by SteamVR during the session" in capsys.readouterr().out
+    assert tree["dll"].read_bytes() == OC_BYTES, "the rest of the install is restored as before"
+
+
+def _steamvr_build(tree, build):
+    (tree["vr"].parents[1] / "appmanifest_250820.acf").write_text(
+        '"AppState"\n{\n\t"appid"\t\t"250820"\n\t"buildid"\t\t"' + build + '"\n}\n', encoding="utf-8")
+
+
+@pytest.mark.parametrize("build_after", ["27046144", None])
+def test_a_changed_null_driver_without_a_steamvr_update_goes_back_to_stock(tree, build_after):
+    """Release review: a changed file alone is no evidence of an update (the Devkit frontend, another tool). Without a
+    changed build id -- or with one that cannot be read -- the pre-session stock files go back, as before 4.3.2."""
+    mod = tree["mod"]
+    before = snapshot(tree)
+    mod.main(["on"])
+    fetch_package(tree)
+    _steamvr_build(tree, "27046144")
+    assert mod.main(["emu", "on"]) == 0
+    tree["null"].write_bytes(b"some other driver build")
+    tree["sig"].write_bytes(b"some signature")
+    if build_after is None:
+        (tree["vr"].parents[1] / "appmanifest_250820.acf").unlink()
+    else:
+        _steamvr_build(tree, build_after)
+    assert mod.main(["off"]) == 0
+    assert tree["null"].read_bytes() == b"stock null driver"
+    assert snapshot(tree) == before
+
+
+def test_an_unverified_swap_goes_back_to_stock_even_after_an_update(tree):
+    """A swap that never verified left OUR bytes, not SteamVR's: they go back to stock whatever the build says."""
+    mod = tree["mod"]
+    mod.main(["on"])
+    fetch_package(tree)
+    _steamvr_build(tree, "1")
+    assert mod.main(["emu", "on"]) == 0
+    st = mod.load_state()
+    for e in st["emu"]:
+        if e["path"] == str(tree["null"]):
+            e["applied_sha256"] = None                       # as a swap that failed before it verified leaves it
+    mod.save_state(st)
+    tree["null"].write_bytes(b"half-written swap")
+    _steamvr_build(tree, "2")
+    assert mod.main(["off"]) == 0
+    assert tree["null"].read_bytes() == b"stock null driver"
+
+
+def test_a_file_changed_outside_steamvrs_driver_is_still_restored_after_an_update(tree):
+    """Only the emulator-swapped null-driver files: the game's openvr_api.dll goes back even when SteamVR updated."""
+    mod = tree["mod"]
+    mod.main(["on"])
+    fetch_package(tree)
+    _steamvr_build(tree, "1")
+    assert mod.main(["emu", "on"]) == 0
+    tree["dll"].write_bytes(b"something else wrote this")
+    _steamvr_build(tree, "2")
+    assert mod.main(["off"]) == 0
+    assert tree["dll"].read_bytes() == OC_BYTES
+
+
+def test_a_file_changed_outside_steamvrs_driver_is_still_restored(tree):
+    """The control: only SteamVR's own null-driver files are kept; the game's openvr_api.dll goes back as before."""
+    mod = tree["mod"]
+    mod.main(["on"])
+    tree["dll"].write_bytes(b"something else wrote this")
+    assert mod.main(["off"]) == 0
+    assert tree["dll"].read_bytes() == OC_BYTES
+
+
 def test_emu_refuses_a_package_that_is_not_the_pinned_build(tree, capsys):
     """Twin vr-headless-emu-pin-unchecked: a fetched DLL that does not hash to the pin is never swapped in."""
     mod = tree["mod"]
@@ -321,7 +411,7 @@ def test_bad_usage_is_exit_2(tree):
 
 
 def test_no_driver_binary_or_upstream_source_is_tracked():
-    r = subprocess.run(["git", "-C", str(REPO), "ls-files", "tools/vr-emu-driver"], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(REPO), "ls-files", "tools/vr-emu-driver"], capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0:
         pytest.skip("COULD NOT CHECK: not a git work tree")
     tracked = sorted(r.stdout.split())
@@ -331,7 +421,7 @@ def test_no_driver_binary_or_upstream_source_is_tracked():
 
 def test_the_shell_wrapper_runs_the_tool():
     r = subprocess.run([BASH, str(REPO / "tools" / "vr-headless.sh"), "sideways"], capture_output=True, text=True,
-                       timeout=60)
+                       timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert r.returncode == 2 and "usage" in r.stderr, r.stdout + r.stderr
 
 
@@ -802,6 +892,8 @@ def test_mouse_look_off_keeps_every_other_line():
     mod = load()
     assert mod.mouse_look_off(b"a 1\r\nmouse_enabled 1\r\nb 2\n") == b"a 1\r\nmouse_enabled 0\r\nb 2\n"
     assert mod.mouse_look_off(b"a 1") == b"a 1\nmouse_enabled 0\n"
+    # A longer key that only starts with the name is another setting: kept as it is, and the real key added.
+    assert mod.mouse_look_off(b"mouse_enabled_x 1\n") == b"mouse_enabled_x 1\nmouse_enabled 0\n"
 
 
 def test_a_failed_process_read_is_retried_then_reported_as_unknown(monkeypatch):
@@ -892,3 +984,145 @@ def test_stop_after_a_missed_game_listing_still_quits_it_before_any_helper(tree,
     assert order and order[0] == "quit", order
     assert all(step[0] == "game gone" for step in order[1:]), "a helper was terminated under the live game"
     assert mod.load_state() is None
+
+
+@pytest.mark.parametrize("body", [b"mouse_enabled 1\n", b"mouse_enabled nope\n", b"turn_speed 216\n", b"mouse_enabled 0\nmouse_enabled 1\n"])
+def test_launch_refuses_unsafe_devkit_mouse_controls_before_any_spawn(tree, world, body):
+    mod = tree["mod"]
+    assert mod.main(["on"]) == 0
+    tree["controls"].write_bytes(body)
+    with pytest.raises(mod.Refused, match="mouse_enabled"):
+        mod.cmd_launch("background")
+    assert world.started == []
+    assert not mod.load_state().get("session")
+
+
+def test_default_on_controls_failure_restores_every_file(tree, monkeypatch):
+    mod = tree["mod"]
+    before = snapshot(tree)
+    real = mod.write_bytes_atomic
+    def fail_after_write(dst, data):
+        real(dst, data)
+        if dst == tree["controls"]:
+            raise OSError("fixture controls failure")
+    monkeypatch.setattr(mod, "write_bytes_atomic", fail_after_write)
+    assert mod.main(["on"]) == 2
+    assert snapshot(tree) == before
+    assert mod.load_state() is None
+
+
+def test_controls_changed_after_on_are_kept_before_exact_restore(tree):
+    mod = tree["mod"]
+    before = tree["controls"].read_bytes()
+    assert mod.main(["on"]) == 0
+    changed = b"mouse_enabled 1\nturn_speed 999\n"
+    tree["controls"].write_bytes(changed)
+    assert mod.main(["off"]) == 0
+    assert tree["controls"].read_bytes() == before
+    assert [p.read_bytes() for p in (tree["tmp"] / "state").glob("*/changed-after-on-*/controls.txt")] == [changed]
+
+
+def test_valve_install_without_devkit_controls_can_launch(tree, world):
+    tree["controls"].unlink()
+    tree["dll"].write_bytes(VALVE_BYTES)
+    launch_session(tree, world)
+    assert world.started == ["vrstartup.exe", "sksevr_loader.exe"]
+    assert not tree["controls"].exists()
+
+
+def test_launch_refuses_missing_recorded_controls_before_any_spawn(tree, world):
+    mod = tree["mod"]
+    assert mod.main(["on"]) == 0
+    tree["controls"].unlink()
+    with pytest.raises(mod.Refused, match="controls.*missing"):
+        mod.cmd_launch("background")
+    assert world.started == [] and not mod.load_state().get("session")
+
+
+@pytest.mark.parametrize("case", ["exited", "live", "unknown", "owned-unknown", "unreadable", "reused", "parent", "ghost-server"])
+def test_launch_missing_census_candidate_requires_exact_exit(tree, world, monkeypatch, case):
+    """Independent snapshots cannot excuse a candidate without native generation proof."""
+    mod = tree["mod"]
+    original_read, original_census = mod.read_processes, mod.read_process_tree
+    ghost = proc(14, "vrserver" if case == "ghost-server" else "vrdashboard",
+                 str(tree["vr"] / "bin" / "win64" / "vrdashboard.exe"))
+    checks = []
+    census_reads = []
+
+    def read():
+        rows = original_read()
+        if world.started and "sksevr_loader.exe" not in world.started:
+            if case == "ghost-server":
+                rows = [p for p in rows if p["ProcessName"] != "vrserver"]
+            rows.append(dict(ghost))
+        return rows
+
+    def census():
+        rows = original_census()
+        census_reads.append(1)
+        if case == "owned-unknown" and len(census_reads) == 1:
+            return [dict(ghost, ParentId=90)] + rows
+        if case == "parent":
+            return [dict(ghost, ParentId=999)] + rows
+        if case == "ghost-server":
+            rows = [p for p in rows if p["ProcessName"] != "vrserver"]
+        return rows
+
+    def alive(pid, start):
+        if pid != 14:
+            return world.process_alive(pid, start)
+        checks.append((pid, start))
+        if case == "unreadable":
+            raise mod.ProcessReadError("fixture native identity unreadable")
+        if case == "reused":
+            # The PID exists, but the old generation is gone. Never adopt its replacement.
+            replacement = dict(ghost, StartTime="2026-10-25T10:00:09Z")
+            from vr_background_desktop import parse_start
+            return pid == replacement["Id"] and parse_start(start) == parse_start(replacement["StartTime"])
+        if case in ("unknown", "owned-unknown"):
+            return None
+        return case in ("live", "parent")
+
+    monkeypatch.setattr(mod, "read_processes", read)
+    monkeypatch.setattr(mod, "read_process_tree", census)
+    monkeypatch.setattr(mod, "process_alive", alive)
+    if case in ("exited", "reused"):
+        assert launch_session(tree, world)["started"]
+        assert checks and all(x == (14, ghost["StartTime"]) for x in checks)
+    else:
+        expected = mod.ProcessReadError if case == "unreadable" else mod.Refused
+        with pytest.raises(expected):
+            launch_session(tree, world)
+        assert "sksevr_loader.exe" not in world.started
+        if case != "ghost-server":
+            assert mod.load_state()["session"]["ownership_refused"]
+        else:
+            assert world.clock.now > 90, "an exited vrserver must not satisfy runtime readiness"
+    assert any(p["Id"] == 14 for p in mod.load_state()["session"]["processes"]) == (case == "owned-unknown")
+    assert world.terminated == []
+
+
+def test_off_does_not_depend_on_finding_steamvr_when_no_build_was_recorded(tree, monkeypatch):
+    """Review F7: steamvr_updated must not let a paths() failure stop `off` before the VR files go back."""
+    mod = tree["mod"]
+    monkeypatch.setattr(mod, "paths", lambda: (_ for _ in ()).throw(KeyError("fixture: paths must not be called")))
+    assert mod.steamvr_updated({}) == frozenset()                  # no build recorded: paths() is never asked
+    monkeypatch.setattr(mod, "paths", lambda: (_ for _ in ()).throw(ValueError("fixture: no game root")))
+    assert mod.steamvr_updated({"emu_steamvr_build": "1", "emu": []}) == frozenset()
+
+
+def test_a_changed_controls_file_goes_back_even_after_a_steamvr_update(tree):
+    """Review F10: only the null-driver files are SteamVR's; the Devkit controls file is restored as before."""
+    mod = tree["mod"]
+    before = tree["controls"].read_bytes()
+    tree["controls"].unlink()                                       # absent at `on`: `emu on` records it itself
+    mod.main(["on"])
+    tree["controls"].write_bytes(before)
+    fetch_package(tree)
+    _steamvr_build(tree, "1")
+    assert mod.main(["emu", "on"]) == 0
+    assert any(e.get("controls") for e in mod.load_state()["emu"])
+    tree["controls"].write_bytes(b"turn_speed 1\r\nmouse_enabled 1\r\n")
+    _steamvr_build(tree, "2")
+    assert mod.main(["off"]) == 0
+    assert tree["controls"].read_bytes() == before

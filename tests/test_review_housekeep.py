@@ -85,7 +85,9 @@ def test_uncertain_or_recent_directory_activity_keeps_derived_trace(tmp_path, mo
     elif failure == "stat":
         original = os.stat
         def denied(path, *args, **kwargs):
-            if Path(path) == child:
+            # Only newest_mtime()'s os.stat(str) is denied: Python 3.15's Path.stat() also calls os.stat, so denying
+            # every call made activity() raise first and newest_mtime's "uncertain = active" fallback never ran.
+            if isinstance(path, str) and Path(path) == child:
                 raise PermissionError("synthetic unreadable activity metadata")
             return original(path, *args, **kwargs)
         monkeypatch.setattr(os, "stat", denied)

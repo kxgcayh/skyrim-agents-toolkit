@@ -40,6 +40,8 @@ def run_plugin(tmp_path, steps, env=None):
     root = tmp_path / "toolkit"
     if not root.exists():
         root.mkdir()
+        # The fixture imports the OpenCode plugin directly through Node's module loader.
+        (root / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
         for name in ("skyguard", "modding_harness"):
             shutil.copytree(REPO / "tools" / name, root / "tools" / name,
                             ignore=shutil.ignore_patterns("__pycache__"))
@@ -111,7 +113,8 @@ def test_profile_known_devbench_tools_refuse_failed_transport(tmp_path, failure)
         adapter.unlink()
     elif failure in body:
         adapter.write_text(body[failure])
-    known = ["write", "mcp__devbench-vr__console", "mcp__my__Dev-Bench__game"]
+    known = ["write", "mcp__devbench-vr__console", "mcp__my__Dev-Bench__game", "mcp__skyrim__InstallPlugin",
+             "mcp__skyrim__call_papyrus_function"]
     unknown = ["mcp__future__tool", "future-tool"]
     steps = [step for tool in known + unknown for step in (before(tool, {}, tool), after(tool, {}, tool))]
     _, results = run_plugin(tmp_path, steps, env={
@@ -128,6 +131,14 @@ def test_profile_known_devbench_tools_refuse_failed_transport(tmp_path, failure)
             assert "coverage receipt unavailable" in post["output"]["output"]
 
 
+def test_a_skylink_install_is_refused_through_the_shipped_plugin(tmp_path):
+    """4.2: the mirror routes the call to the adapter, and the adapter's verdict refuses it (not only a name list)."""
+    _, results = run_plugin(tmp_path, [before("mcp__skyrim__install_plugin", {"name": "x.esp"}),
+                                       before("mcp__skyrim__get_inventory", {})])
+    assert "install_plugin" in results[0].get("error", ""), results[0]
+    assert "error" not in results[1], results[1]
+
+
 def test_system_context_reinjects_preferences_after_each_transform(tmp_path):
     root, _ = run_plugin(tmp_path, [])
     (root / "KNOWLEDGEBASE.local.md").write_text("## My preferences\nKeep my working notes.\n## Other\nUnclassified evidence.")
@@ -136,3 +147,11 @@ def test_system_context_reinjects_preferences_after_each_transform(tmp_path):
     for row in result:
         context = "\n".join(row["output"]["system"])
         assert "Keep my working notes." in context and "Unclassified evidence." not in context
+
+
+def test_opencode_optional_notice_leaves_system_context_untouched(tmp_path):
+    transform = {"hook": "experimental.chat.system.transform", "input": {"sessionID": "s"}, "output": {"system": []}}
+    _, result = run_plugin(tmp_path, [transform, transform])
+    for row in result:
+        assert len(row["output"]["system"]) == 1
+        assert "GUARDS LIVE" in row["output"]["system"][0]

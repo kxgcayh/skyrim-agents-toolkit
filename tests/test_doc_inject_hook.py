@@ -184,11 +184,12 @@ def test_claude_settings_wire_doc_inject_and_preserve_guard_hooks():
                 ],
             },
             {
-                "matcher": "mcp__.*[Dd][Ee][Vv][-_. ]?[Bb][Ee][Nn][Cc][Hh].*",
+                # Upstream 4.4.1 widened the MCP guard from DevBench to every game-bridge write tool.
+                "matcher": "mcp__.*[Dd][Ee][Vv][-_. ]?[Bb][Ee][Nn][Cc][Hh].*|mcp__.+__[Ii]nstall[-_.]?[Pp]lugin|mcp__.+__[Ss]ort[-_.]?[Ll]oad[-_.]?[Oo]rder|mcp__.+__[Cc]lean[-_.]?[Pp]lugins|mcp__.+__[Ee]xecute[-_.]?[Cc]onsole[-_.]?[Cc]ommand|mcp__.+__[Cc]all[-_.]?[Pp]apyrus[-_.]?[Ff]unction|mcp__.*[Oo][Uu][Tt][Ff][Ii][Tt][-_. ]*[Ss][Tt][Uu][Dd][Ii][Oo].*|mcp__.*[Bb][Oo][Dd][Yy][-_. ]*[Ss][Ll][Ii][Dd][Ee].*",
                 "hooks": [
                     command_hook(
                         ".claude/hooks/protect-mcp.sh", 60,
-                        statusMessage="Checking DevBench call...", onFailure="block",
+                        statusMessage="Checking game-bridge call...", onFailure="block",
                     ),
                 ],
             },

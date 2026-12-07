@@ -155,8 +155,8 @@ def test_each_value_configures_exactly_its_agents(game_dir, value):
 
 @pytest.mark.parametrize("value", ["claude", "codex", "all", "both", "auto"])
 def test_every_value_is_idempotent(game_dir, value):
-    if value == "codex" and not WIN:
-        pytest.skip("Codex is configured on Windows only")
+    if value == "codex" and not CODEX_OS:
+        pytest.skip("Codex is configured on Windows and macOS only")
     assert run_setup(game_dir, args=("--agent", value)).returncode == 0
     first = tree(game_dir)
     r = run_setup(game_dir, args=("--agent", value))
@@ -822,3 +822,12 @@ def test_surfer_rerun_never_moves_a_clone_with_work_in_it(tmp_path, state):
     assert g("rev-parse", "HEAD", cwd=clone) == before
     if state == "dirty":
         assert (clone / "f.txt").read_text() == "mine\n"
+
+
+def test_setup_stops_outside_a_skyrim_folder_without_a_terminal(tmp_path):
+    game = make_game(tmp_path)
+    (game / "SkyrimVR.exe").unlink()
+    before = tree(game)
+    result = run_setup(game)
+    assert result.returncode == 1 and "No terminal to ask" in result.stderr
+    assert tree(game) == before

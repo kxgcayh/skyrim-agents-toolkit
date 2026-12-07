@@ -7,7 +7,7 @@ re-copying unchanged scripts thousands of times. Very little of it was *old*; it
 policy; `tools/housekeep.py` implements the parts a tool can.
 
 <!-- shared-policy:begin -->
-## Shared policy (identical in the Skyrim and X4 toolkits -- change both)
+## Shared policy (identical in every toolkit built on the shared core -- change all copies)
 
 ### Certainty before removal
 
@@ -35,10 +35,7 @@ permanent eligibility from a folder name, ownership marker or file extension.
 NAS backup payloads also use the recycler after exact-plan approval; without a
 working recycle route they stay in place. No automatic Bin purge is provided.
 
-The Windows session-start report warns at `recycle_bin_warn_gib` (default 10 GiB;
-0 disables the warning). It reads aggregate contents only and reports unavailable
-queries separately. The size is logical contents, not guaranteed reclaimable
-physical allocation. Report permanent deletions, recycling and failures separately.
+Housekeep does not inventory Recycle Bin contents. Report permanent deletions, recycling and failures separately.
 
 ### Classes
 
@@ -75,9 +72,15 @@ again. So:
 1. **Report, plan, apply -- never one step.** The plan records each file's hash; apply re-checks it and refuses
    anything that changed.
 2. **Recycle Bin (or Trash) by default.** Permanent eligibility requires both gates above, except same-run scratch.
-   An item too big for the Bin, a network item without a recycling route, or unknown/disabled Bin capacity stays
-   in place and is reported in-session. Any exact-item permanent-deletion decision belongs to the user; cleanup
-   never silently falls back to it. Recycling frees no disk space until the Bin is deliberately emptied.
+   Each item is recycled on its own and the move is checked. An item the Bin refuses, a network item without a
+   recycling route, or a volume or policy that disables recycling stays in place and is reported in-session. When a
+   move stops before it can report (it timed out, or its worker stopped), the outcome is read from the filesystem: an
+   item still at its path is reported as left in place, possibly partly recycled (a folder can go child by child);
+   an item gone from its path and not found in the Bin is reported as unknown. Either report says to check the Bin
+   before acting on the item. The Bin keeps itself within its size limit by permanently emptying its OLDEST items,
+   so recycling a lot can push earlier items out; how large to let it grow is the user's setting. Any exact-item
+   permanent-deletion decision belongs to the user; cleanup never silently falls back to it. Recycling frees no disk
+   space until the Bin is deliberately emptied.
 3. **Leave active work alone.** Task archival checks whole-task write/read activity, pins, Live state,
    resource-job ownership, ownership receipts and repository/save protections. Recent reads independently veto
    archival. If read recording cannot be proven with same-run owned scratch on the same volume, only an explicitly
@@ -267,7 +270,7 @@ folder, a named `scratch` folder (or that folder itself), or the system temp fol
 refuses (`FAILED ... refused: <why>`, nothing sent to the bin) a drive root, the home folder, the toolkit or install
 folder or one above it, a link, a `Saves` folder or anything in one, a save or a folder holding one, and a Forever
 name (a `*backup*` folder below the allowed folder, `known-good*`, `AUDIT_LOG.txt`). The session-start hook runs
-`housekeep.py session .claude/diag/housekeep-session.txt` detached and shows that file's line at the next start.
+`housekeep.py session .claude/diag/housekeep-session.txt` in the background (hidden, no window) and shows that file's line at the next start.
 
 `apply` runs the classes in a fixed order (derived, recreatable, build, link, gzip, launch, snapshot, scratch,
 superseded, archive, expire) and prints every refusal with its reason. A refusal is not an error to work around: re-run `plan`.
@@ -281,8 +284,15 @@ Cleanup never runs in the background on its own: there is no scheduled task and 
 Claude Code session, the session-start hook checks whether the daily run is due (at most once every
 `daily_every_hours`, 20; not while a process in `pause_while_running` runs, such as the game or SteamVR). If it is,
 the hook prints one line into the session **before anything starts** -- what will run, which approved version, where
-the log is -- and then starts `housekeep.py session` detached: low priority, no windows, time-boxed to
-`daily_minutes` (10); whatever is left waits for the next run. The run's summary is the next session's start note.
+the log is -- and then starts `housekeep.py session` in the background without a window. One worker per install runs at a
+time. On Windows the worker and its children have a 0.75% machine CPU cap and a 384 MiB committed-memory cap.
+Foreground commands use the same budget. The worker paces its own reads and writes
+toward 4 MiB/s combined and 400 I/O operations/s. Native calls and OS cache activity may
+burst between checkpoints. Linux uses an address-space limit and cooperative CPU and I/O
+pacing. Other POSIX hosts use cooperative CPU and metadata pacing with an address-space limit.
+
+After planning, the apply pass stops starting actions after `daily_minutes` (10). Whatever is left waits for the
+next run. The run's summary is the next session's start note.
 
 It **applies only when the housekeep code matches `approved_sha256`** in your config. The first run, and the first
 run after any toolkit update that changes housekeep, only plans: it writes `.claude/diag/housekeep/REVIEW-NEEDED.md`
@@ -291,9 +301,9 @@ it; if it is right, put that fingerprint in `approved_sha256`. You approve each 
 run. `"daily_enabled": false` turns the daily run off; `python tools/housekeep.py announce` shows what the hook would
 print right now.
 
-Nothing it removes ever makes Windows ask "delete permanently?": an item the Recycle Bin cannot take (a network
-location, a path longer than 259 characters, something bigger than the bin's limit) is left where it is and listed
-in the summary for you to decide.
+Windows receives each eligible item through its recycle-only operation. Housekeep verifies the returned
+payload for each item and reports refusals individually. Windows applies its normal Bin retention policy: when the
+Bin passes its maximum size (set per drive in the Recycle Bin's properties), it permanently deletes its oldest items.
 
 ### The archive
 
@@ -302,7 +312,7 @@ compress several times over). Anything protected in a finished folder (a Forever
 `.housekeep-keep`) stays where it is; the zip holds a verified copy and the rest of the folder is retired. Age never proves an archive obsolete. Point
 `archive_root` at another drive or a NAS share if you have one, and add `archive_roots` entries (`{"folder":
 days}`) for folders of your own whose subfolders should be archived after that many idle days. Restore a folder
-with `python tools/housekeep_archive.py restore "<folder>/ARCHIVED.md"`; it refuses to overwrite anything.
+with `python tools/housekeep.py restore "<folder>/ARCHIVED.md"`; it refuses to overwrite anything.
 
 ### Explicit obsolete decisions
 

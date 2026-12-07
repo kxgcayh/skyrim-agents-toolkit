@@ -9,6 +9,8 @@ from .. import patch_paths, portable, prefs
 
 
 def handle(raw, project, event="pre"):
+    if event == "notice":  # The pinned plugin still requests this optional event.
+        return {"v": 1, "decision": "allow", "inert": False, "reason": None, "context": None}
     try:
         action = transport.normalize("opencode", raw, shell_patch=patch_paths.shell_patch)
         if event == "session":

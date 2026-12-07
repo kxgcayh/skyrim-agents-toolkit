@@ -223,10 +223,10 @@ def trust_report(hooks_json: Path, codex_config: Path, project_root: Path, windo
     report["unrendered"] = _unrendered(hooks_json)
     report["root_problem"] = codex_definitions.root_problem(str(project_root))
     if report["unrendered"]:
-        # setup.sh renders the template only on Windows (Codex support is Windows-only): a hooks.json that still
-        # holds {{CODEX_ROOT}} was never configured. That is "not set up", not "set up but unapproved".
+        # setup.sh renders the template on Windows and, in this fork, on macOS (tools/codex-posix-setup.py): a
+        # hooks.json that still holds {{CODEX_ROOT}} was never configured. That is "not set up", not "unapproved".
         report["root_problem"] = ("hooks.json is not rendered (it still holds {{CODEX_ROOT}} placeholders): "
-                                  "run setup.sh on Windows. Codex support is Windows-only.")
+                                  "run setup.sh on Windows, or on macOS with bash 4.4+ (Linux is not supported).")
     if report["root_problem"]:
         # approved or not, the hooks cannot start from this root: never "trusted", never "can't tell"
         report["overall"] = "unrunnable"

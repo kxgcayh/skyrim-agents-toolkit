@@ -158,11 +158,8 @@ def _disk_note(project) -> str:
         except Exception:
             pass
         try:
-            import subprocess
-            flags = 0x00000008 | 0x00000200 | 0x08000000 if os.name == "nt" else 0   # detached, new group, no window
-            subprocess.Popen([sys.executable, "-B", str(tool), "session", str(state)], cwd=str(project),
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             close_fds=True, creationflags=flags, start_new_session=os.name != "nt")
+            from skyguard import hidden                  # no console window, ever (hidden.py says why)
+            hidden.spawn_background([sys.executable, "-B", str(tool), "session", str(state)], project)
         except Exception:
             pass
     return note + "\n" if note else ""
@@ -265,7 +262,7 @@ def _receipt_identity(raw):
 
 
 def _build_session_text(a, audit, source: str, session_id: str) -> tuple[str, str, str]:
-    """Shared session-start logic: KB guard, preferences, save-vault note & watcher, baseline snapshot."""
+    """Shared session-start logic: KB guard, preferences, save-vault notes, baseline snapshot."""
     out, status, code = session.run_status(a.project, source, a.bash, audit,
                                           root=a.root_win or a.root)
     out = _vault_note(a.project) + out
@@ -453,6 +450,8 @@ def main(argv=None) -> int:
         roots = paths.roots(a.root, a.root_win, env if env is not None else {})
         v = engine.evaluate_write(p["file_path"], audit, roots=roots, cwd=p.get("cwd", ""),
                                   transcript=p.get("transcript_path", "") or "")
+        # the new text itself (S-/W-NO-DETACHED-LAUNCH): evaluate_write is handed the path alone
+        v = engine.with_detached(v, claude.to_request(p, "write"), audit)
         v = _saves(a, p, audit, v, "{} {}".format(p["tool_name"], p["file_path"]))
     elif a.role == "protect-mcp":
         # Plan 5 Task 11: the DevBench MCP tools. Only the save-exists check reads the declared config dirs, so an

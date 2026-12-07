@@ -93,6 +93,8 @@ CORE_REQUIRED = (
     "tools/papyrus-triage.py",
     "tools/save_vault.py",            # v4.1.0: the save vault, the only way back for a changed save
     "tools/skyguard/vault_watch.py",
+    "tools/skyguard/hidden.py",        # v4.3.0: how every session-start helper starts (no console window)
+    "tools/skyguard/detached.py",      # v4.3.0: S-/W-NO-DETACHED-LAUNCH, the detached-launch detector
     "tools/loot_advisor.py",          # v4.1.0: LOOT's read-only advice, through libloot
     "tools/libloot/libloot_loader.py",
     "tools/libloot/build.py",
@@ -104,6 +106,8 @@ CORE_REQUIRED = (
     "tools/archive-triage.py",
     "tools/mirror-launch-logs.py",
     "tools/housekeep.py",
+    "tools/housekeep_archive.py",
+    "tools/housekeep_archive_policy.py",
     "tools/mod-install.py",
     "tools/github-mod-fetch.py",
     "tools/nexus.sh",
@@ -112,6 +116,7 @@ CORE_REQUIRED = (
     "tools/bench-vr.py",
     "tools/vr-headless.sh",
     "tools/vr-headless.py",
+    "tools/skyrimnet_db_guard.py",
     "tools/vr_background_desktop.py",
     "tools/vr-emu-driver/fetch.py",
     "tools/xeditlib/fetch.py",
@@ -156,6 +161,12 @@ CORE_REQUIRED = (
     "tools/housecarl_integration/order.py",
     "tools/housecarl_integration/runtime.py",
     "tools/housecarl_integration/setup.py",
+    # the reader that reopens every candidate before publication (issue #28): without it every House Carl write refuses
+    "tools/housecarl_integration/validator/HouseCarlReopen.dll",
+    "tools/housecarl_integration/validator/Program.cs",
+    "tools/housecarl_integration/validator/Reopen.csproj",
+    "tools/housecarl_integration/validator/COPYING",
+    "tools/housecarl_integration/validator/NOTICE.md",
     "docs/housecarl.md",
 )
 # Absent: dev-only trees, the user's own files, and runtime state. A path, or a file NAME anywhere.
@@ -216,7 +227,6 @@ RESAVER_PLUS_ADDITIONS = 16
 
 ADAPTER_REQUIRED = (
     "ADAPTING.md",
-    "docs/upgrading-native-hooks.md",
     "docs/save-vault.md",
     "tools/modding_harness/patches.py",
     "tools/adapting/adapter_template.py",

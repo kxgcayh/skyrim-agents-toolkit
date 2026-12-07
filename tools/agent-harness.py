@@ -7,15 +7,8 @@ import sys
 import time
 
 sys.dont_write_bytecode = True
-from modding_harness import contracts, generic, installation, telemetry
+from modding_harness import contracts, generic, telemetry
 from skyguard import portable, save_store
-
-# The files of a 3.x personal save policy (one reviewed install's; kept by user ruling 2026-10-20). An upgrade keeps
-# them as local files; nothing reads or registers them since 4.1.
-LEGACY_POLICY_FILES = (".claude/hooks/protect-save-access.py", ".claude/hooks/save-access-entry.ps1",
-                       ".claude/scripts/guarded-runtime-load.py", ".claude/hooks/restore-save-backup.py",
-                       ".claude/hooks/test_protect_save_access.py")
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -27,7 +20,6 @@ def main(argv=None):
     coverage.add_argument("--session-id", required=True)
     sub.add_parser("capabilities")
     sub.add_parser("preferences")
-    installation.add_arguments(sub)
     sub.add_parser("save-list")
     restore = sub.add_parser("save-restore")
     restore.add_argument("transaction")
@@ -48,13 +40,6 @@ def main(argv=None):
             from modding_harness import preferences
             result = {"context": preferences.render(root),
                       "scope": "explicit My preferences section only; unclassified notes remain notes"}
-        elif args.command in installation.COMMANDS:
-            from skyguard import upgrade_render
-            # A 3.x personal save policy's files are kept as local files and never registered: no save policy is
-            # consulted since 4.1 (the save vault), so --integrate-local-policy has nothing to build.
-            result = installation.handle(args, root, local_files=(*LEGACY_POLICY_FILES,
-                "skyrim-paths.env", ".claude/skyrim-paths.env"), candidate_preparer=upgrade_render.prepare,
-                candidate_validator=upgrade_render.validate, review_builder=None)
         elif args.command == "save-list":
             from modding_harness import workspace
             target = save_store.store(root)
@@ -72,7 +57,6 @@ def main(argv=None):
             result = {"api_version": 1, "profile": "skyrim", "unknown_policy": "warn and allow",
                       "host_enforcement": "unmeasured; qualify the actual host transport and review hooks",
                       "surfaces": {"files": "Python rules", "shell": "Bash/PowerShell rules", "mcp": "DevBench only"},
-                      "local_policy_upgrade": "none since 4.1: no save policy is consulted; a 3.x personal policy's files are kept unregistered",
                       "save_recovery": "save-list/save-restore; guarded in-place; both legacy formats remain readable via snapshot"}
         else:
             action = generic.parse(sys.stdin.buffer.read(1024 * 1024 + 1))
@@ -82,15 +66,12 @@ def main(argv=None):
             if args.preview:
                 result.update(preview=True, execution_authorized=False, runtime_writes=False)
     except (OSError, ValueError, UnicodeError, RecursionError) as exc:
-        if args.command in installation.COMMANDS:
-            result, exit_status = installation.failure(args.command, exc, "Skyrim adapter failed")
-        else:
-            # A restore that failed partway must say which files it published and where the journal is, and fail.
-            detail = ": " + str(exc) if args.command == "save-restore" else ""
-            result = {"api_version": 1, "result": contracts.Result("deny", "failed", reason=
-                      "Skyrim adapter failed: " + type(exc).__name__ + detail).as_dict(), "transactions": []}
-            if args.command == "save-restore":
-                exit_status = 1
+        # A restore that failed partway must say which files it published and where the journal is, and fail.
+        detail = ": " + str(exc) if args.command == "save-restore" else ""
+        result = {"api_version": 1, "result": contracts.Result("deny", "failed", reason=
+                  "Skyrim adapter failed: " + type(exc).__name__ + detail).as_dict(), "transactions": []}
+        if args.command == "save-restore":
+            exit_status = 1
     sys.stdout.buffer.write((json.dumps(result, ensure_ascii=True) + "\n").encode("ascii"))
     return exit_status
 

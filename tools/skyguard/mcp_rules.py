@@ -5,6 +5,9 @@ DevBench drives the RUNNING game. Three ways reach it, and every one lands on a 
   - curl        `curl ... http://127.0.0.1:8921/api/tool/<tool> -d '<json args>'` (also `--data*`, `--json`, and
                 PowerShell Invoke-RestMethod / Invoke-WebRequest `-Body`);
   - the CLI     `bash tools/devbench-cli.sh exec "<console command>"` and `... tool <name> '<json args>'`.
+Since 4.2 the MCP route also judges a few tools by NAME on any server (rules.MCP_WRITE_TOOLS: SkyLink SE/AE 1.5+
+writes plugins, compiled scripts and the load order; rules.MCP_CONSOLE_TOOLS: its console). Their curl/CLI routes
+are not read: SkyLink is reached over MCP stdio only.
 judge() decides a tool call once, so the three routes cannot disagree; scan_shell() finds the calls in a parsed shell
 command (protect-bash) and decide() reads the MCP payload (protect-mcp).
 
@@ -37,6 +40,7 @@ import json
 import os
 import posixpath
 import re
+import urllib.parse
 from typing import Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 
@@ -192,22 +196,202 @@ def is_devbench(name: str) -> bool:
     return len(parts) >= 3 and parts[0] == "mcp" and is_devbench_server("__".join(parts[1:]))
 
 
+def tool_key(tool: str) -> str:
+    """A tool name with case and `-_.` separators dropped: SkyLink 1.5.0 sets no explicit name, so `install_plugin`,
+    `InstallPlugin` and `installPlugin` are all the same tool."""
+    return re.sub(r"[-_.\s]", "", tool.lower())
+
+
+_NAMED = {tool_key(t): t for t in rules.MCP_WRITE_TOOLS | rules.MCP_CONSOLE_TOOLS}
+
+
+def named_tool(name: str) -> str:
+    """The canonical name (as listed in rules.MCP_WRITE_TOOLS / MCP_CONSOLE_TOOLS) of an `mcp__<server>__<tool>` call
+    the rules judge on ANY server (SkyLink SE/AE 1.5+ under whatever server name the user chose), else "". The whole
+    last segment must be the tool: `mcp__housecarl__housecarl_compile_script` is not `compile_script`."""
+    parts = name.split("__") if isinstance(name, str) else []
+    if len(parts) < 3 or parts[0] != "mcp":
+        return ""
+    return _NAMED.get(tool_key(parts[-1]), "")
+
+
+# S-MCP-MESH-WRITE (deny, 4.3): Outfit Studio's MCP server (BodySlide and Outfit Studio's wiki, "MCP Server for AI
+# agents") has no folder limits ("an agent can do what you can do") and 100+ tools whose names the wiki does not list.
+# Not measured: no installed copy to ask `tools/list`. So the rule is by PATH, not by name: on a server whose name says
+# Outfit Studio or BodySlide, every tool is judged except one whose name starts with a read verb (load, open, get,
+# render ...) and says nothing of saving, exporting, building, writing or steps. A judged call is refused when a path
+# in its arguments is an absolute path into the protected area (anchored.mesh_output_protected), or a relative path
+# whose `..` climbs out of BodySlide's folder (relative paths resolve against it, and it is inside Data). Paths given
+# as INPUTS are not judged: a value under an input-like key (`source`, `inputPath`, `reference` ...), the path keys of
+# a listed step whose type is exactly a read (`Load: Outfit`, `Import`), and the path attributes of an automation
+# `<Step type="Load: ...">` element -- except on a tool that takes its source away (move, rename, delete ...).
+_MESH_WRITE_WORDS = ("save", "export", "build", "write", "step", "automation", "convert", "copy", "output", "move",
+                     "rename", "remove", "delete")
+# A tool that takes its source AWAY (move, rename, cut, remove, delete): its input paths are judged too.
+_MESH_MOVE_WORDS = ("move", "rename", "cut", "remove", "delete")
+_MESH_READ_VERBS = frozenset(("load", "open", "read", "import", "validate", "check", "verify", "analyze", "analyse",
+                              "compare", "diff", "measure", "count", "scan", "browse", "get", "list", "info",
+                              "render", "preview", "inspect",
+                              "describe", "status", "help", "search", "find", "view", "show", "query", "select"))
+
+
+def mesh_tool_judged(tool: str) -> bool:
+    """False only for a tool whose name starts with a read verb and holds no write word."""
+    if any(w in tool_key(tool) for w in _MESH_WRITE_WORDS):
+        return True
+    words = [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", tool)]
+    return not (words and words[0] in _MESH_READ_VERBS)
+
+
+def is_outfit_studio(name: str) -> bool:
+    parts = name.split("__") if isinstance(name, str) else []
+    if len(parts) < 3 or parts[0] != "mcp":
+        return False
+    server = tool_key("__".join(parts[1:-1]))
+    return "outfitstudio" in server or "bodyslide" in server
+
+
+# Where an absolute path STARTS inside a string (an inline automation script, a JSON-encoded step list, `path=...`):
+# a drive path (anywhere not glued to a letter or digit, or after a short flag: `-oC:/...`); a UNC, `//`, POSIX or
+# MSYS path (`/home/...`, `/c/...`) only at the start or after a space, quote, `=:,;<>|&+`, a backtick or an opening
+# bracket -- so the `/` inside a relative path or another path (`Program Files (x86)/Steam`) never starts one.
+# Each may be a file: URI.
+_PATH_START = re.compile(r"(?:(?<=-[A-Za-z])|(?<=-[A-Za-z]{2})|(?<![A-Za-z0-9]))(?:file:/*)?[A-Za-z]:/"
+                         r"|(?<![^\s\"'=:,;<>\[{(|`&+])(?:file:/*)?(?://|/(?=[\w.~-]))")
+_PATH_END = re.compile(r"[\"'<>\r\n|*?]")
+# Where a RELATIVE path resolves: Outfit Studio takes it against BodySlide's own folder (its wiki), which a stock
+# install keeps inside Data. A `..` that stays inside that folder is fine; one that climbs out reaches Data or beyond.
+_BS_HOME = "/_install_/data/calientetools/bodyslide"
+_INPUT_KEY = re.compile(r"^(?:input|inputs|source|sources|src|from|reference|ref|load|open|read)"
+                        r"(?:path|paths|file|files|dir|folder|nif|name)?$")
+_READ_TYPE = re.compile(r"^\s*(?:load|read|import|open)(?:\s*:[^;\n]*)?\s*$", re.IGNORECASE)
+_STEP_PATH_KEYS = frozenset(("path", "paths", "file", "files", "filename", "filepath", "nif", "source", "src",
+                             "input", "inputpath", "reference", "ref"))
+_READ_ELEMENT = re.compile(r"<[^<>]*\btype\s*=\s*[\"']\s*(?:load|read|import|open)(?:\s*:[^\"'<>]*)?[\"'][^<>]*>",
+                           re.IGNORECASE)
+_STEP_TYPE_KEYS = ("type", "action", "op", "kind", "step", "command")
+_ELEMENT_PATH_ATTR = re.compile(r"\b(?:path|file|filename|source|src|input)\s*=\s*(?:\"[^\"]*\"|'[^']*')",
+                                re.IGNORECASE)
+
+
+def _absolute_candidates(text: str):
+    """Each absolute path in `text`, one per start (a path list on one line gives each its own candidate). A segment
+    runs to the next start or a quote/angle bracket/line end; paths may hold spaces, so the segment cut at each of
+    its first 64 spaces is a candidate too when nothing after that space is a path (`.../Data then quit` is judged
+    as `.../Data`; `.../Data Exports/x.nif` is not cut to `.../Data`)."""
+    t = text.replace("\\", "/")
+    starts = [m.start() for m in _PATH_START.finditer(t)]
+    for i, s in enumerate(starts):
+        stop = starts[i + 1] if i + 1 < len(starts) else len(t)
+        end = _PATH_END.search(t, s, stop)
+        seg = t[s:end.start() if end else stop]
+        cuts = [m.start() for m in re.finditer(r"\s", seg[:4096]) if "/" not in seg[m.start():]][:64]
+        for piece in [seg] + [seg[:c] for c in cuts]:
+            c = urllib.parse.unquote(re.sub(r"^file:/*", "", piece)) if piece.lower().startswith("file:") else piece
+            if re.match(r"^[A-Za-z]:/", c) is None and not c.startswith("/"):
+                c = "/" + c.lstrip("/")
+            c = c.rstrip(" .,;:`")
+            for close, open_ in ((")", "("), ("]", "["), ("}", "{")):   # `(D:/x/Data)`: an unmatched closer is not the path's
+                while c.endswith(close) and c.count(close) > c.count(open_):
+                    c = c[:-1].rstrip(" .,;:`")
+            if len(c) > 1:
+                yield c
+
+
+def _relative_escapes(text: str) -> bool:
+    """A relative path (the whole string) whose `..` climbs out of BodySlide's own folder."""
+    t = text.replace("\\", "/").strip().strip("\"'")
+    if not t or re.match(r"(?:file:|[A-Za-z]:/|/)", t) or ".." not in t.split("/"):
+        return False
+    resolved = posixpath.normpath(posixpath.join(_BS_HOME, t))
+    return not (resolved == _BS_HOME or resolved.startswith(_BS_HOME + "/"))
+
+
+def _relative_in_text(text: str) -> bool:
+    """The whole string, or any token of it (split on spaces, quotes, `=`, `,`, `;`, `|`, angle brackets), is a
+    relative path that climbs out of BodySlide's folder: `<Step path="../../meshes/x.nif"/>` inside a script."""
+    if _relative_escapes(text):
+        return True
+    return any(_relative_escapes(tok) for tok in re.split(r"[\s\"'<>=,;|]+", text.replace("\\", "/")) if ".." in tok)
+
+
+def _mesh_texts(obj, skip_inputs: bool = True, depth: int = 0, in_list: bool = False):
+    """The strings an Outfit Studio call could write to: every string in its arguments except INPUTS -- a value under
+    an input-like key, the path keys of a step (a LIST item) whose type is exactly a read (`Load: Outfit`, `Import`),
+    the path attributes of a `<Step type="Load: ...">` element. A tool that takes its source away (`skip_inputs`
+    False: move, rename, delete ...) has its inputs judged too. A string holding JSON is walked the same way."""
+    if depth > 32:
+        return
+    if isinstance(obj, str):
+        text = obj.strip()
+        if text[:1] in "[{":
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                parsed = None
+            else:
+                yield from _mesh_texts(parsed, skip_inputs, depth + 1, in_list)
+                return
+        yield _READ_ELEMENT.sub(lambda m: _ELEMENT_PATH_ATTR.sub(" ", m.group(0)), obj) if skip_inputs else obj
+    elif hasattr(obj, "items"):                       # a mapping (spelled apart from _strings: unique twin anchors)
+        read_step = in_list and skip_inputs and any(
+            isinstance(obj.get(k), str) and _READ_TYPE.match(obj[k]) for k in _STEP_TYPE_KEYS)
+        for k, v in obj.items():
+            key = tool_key(k) if isinstance(k, str) else ""
+            if skip_inputs and (_INPUT_KEY.match(key) or (read_step and key in _STEP_PATH_KEYS)):
+                continue
+            yield from _mesh_texts(v, skip_inputs, depth + 1, False)
+    elif type(obj) in (list, tuple):
+        for v in obj:
+            yield from _mesh_texts(v, skip_inputs, depth + 1, True)
+
+
+def mesh_write_target(tool: str, args, roots) -> str:
+    """The path argument an Outfit Studio call would write into the protected area ("" for none). A relative `..`
+    that leaves BodySlide's folder is refused even without roots; absolute paths need them to be classified. The whole
+    of every string is scanned (no length cut)."""
+    from . import anchored
+    if not mesh_tool_judged(tool):
+        return ""
+    skip_inputs = not any(w in tool_key(tool) for w in _MESH_MOVE_WORDS)
+    for text in _mesh_texts(args, skip_inputs):
+        if _relative_in_text(text):
+            return text if len(text) <= 300 else text[:300]
+        if roots is None:
+            continue
+        for c in _absolute_candidates(text):
+            resolved = paths.norm_abs(c)
+            if resolved and anchored.mesh_output_protected(resolved, roots):
+                return text if len(text) <= 300 else c
+    return ""
+
+
 def judged_server(name: str) -> bool:
-    """True when `name` is an `mcp__<server>__<tool>` call the MCP rules judge (a DevBench server, by Plan 5's
-    is_devbench). Plan 7: the neutral entry labels every other MCP call NOT JUDGED rather than evaluated."""
-    return is_devbench(name)
+    """True when `name` is an `mcp__<server>__<tool>` call the MCP rules judge: a DevBench server (Plan 5's
+    is_devbench), or a named write/console tool on any server (named_tool, 4.2). Plan 7: the neutral entry labels
+    every other MCP call NOT JUDGED rather than evaluated."""
+    return is_devbench(name) or bool(named_tool(name)) or is_outfit_studio(name)
 
 
 def decide(name: str, args, audit, roots=None, env=None) -> Verdict:
-    """protect-mcp: the verdict for one `mcp__<server>__<tool>` call. Only DevBench servers are judged here."""
+    """protect-mcp: the verdict for one `mcp__<server>__<tool>` call. Judged: DevBench servers, and the named
+    write/console tools of any server (rules.MCP_WRITE_TOOLS deny; rules.MCP_CONSOLE_TOOLS read like DevBench's
+    console). Every other MCP call is allowed here."""
     if name == "" or name == "unknown":
         audit.rule(HOOK, "S-INERT-NOINPUT", "deny", "no tool call in payload -- the DevBench guard checked nothing",
                    level="REFUSE")
         return Verdict("deny", rules.message("S-INERT-NOINPUT"))
     parts = name.split("__")
-    if not is_devbench(name):
+    tool = named_tool(name)
+    if tool in rules.MCP_WRITE_TOOLS:
+        hit = ("S-MCP-WRITE", {"op": tool})
+    elif is_devbench(name) or tool in rules.MCP_CONSOLE_TOOLS:
+        hit = judge(parts[-1], args, roots, None, env)
+    elif is_outfit_studio(name):
+        where = mesh_write_target(parts[-1], args, roots)
+        hit = ("S-MCP-MESH-WRITE", {"file": where}) if where else None
+    else:
         return Verdict()
-    hit = judge(parts[-1], args, roots, None, env)
     if hit is not None:
         rid, fields = hit
         reason = rules.message(rid, **fields)

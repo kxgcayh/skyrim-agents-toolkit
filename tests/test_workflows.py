@@ -38,6 +38,10 @@ def _index(steps, pred):
     return next((i for i, s in enumerate(steps) if pred(s)), None)
 
 
+# Local reusable workflows a job may call, by job id. The release builds ToolkitProbe through the probe workflow.
+CALLED = {"qualification": "full-qualification.yml", "probe": "toolkit-probe.yml"}
+
+
 def _workflows():
     return sorted(p.name for p in WF.glob("*.yml"))
 
@@ -49,7 +53,7 @@ def test_every_action_is_pinned_by_commit_sha(name):
     assert uses, f"{name}: no `uses:` at all -- this check would be vacuous"
     for ref, rest in uses:
         if ref.startswith("./"):
-            assert ref == "./.github/workflows/full-qualification.yml" and (WF / "full-qualification.yml").is_file()
+            assert ref in {"./.github/workflows/" + f for f in CALLED.values()} and (WF / ref[len("./.github/workflows/"):]).is_file()
             continue
         assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref), f"{name}: {ref} is not pinned by a full commit sha"
         assert re.search(r"#\s*v\d", rest), f"{name}: {ref} has no `# vX.Y.Z` comment naming the release"
@@ -60,8 +64,8 @@ def test_every_job_has_a_timeout(name):
     _, data = _load(name)
     for jid, job in data["jobs"].items():
         if "uses" in job:
-            assert jid == "qualification" and job["uses"] == "./.github/workflows/full-qualification.yml"
-            _, called = _load("full-qualification.yml")
+            assert jid in CALLED and job["uses"] == "./.github/workflows/" + CALLED[jid]
+            _, called = _load(CALLED[jid])
             assert all(isinstance(j.get("timeout-minutes"), int) and 0 < j["timeout-minutes"] <= 300 for j in called["jobs"].values())
             continue
         assert isinstance(job.get("timeout-minutes"), int) and 0 < job["timeout-minutes"] <= 300, \
@@ -114,6 +118,9 @@ def test_the_behavior_matrix_is_both_oses_times_the_tested_pythons():
 
 
 def test_node_comes_from_node_version_and_dotnet_is_channel_10():
+    reader_build = (REPO / "scripts/build_housecarl_reopen.py").read_text(encoding="utf-8")
+    reader_sdk = re.search(r'^SDK = "(10\.0\.\d+)"', reader_build, re.MULTILINE)
+    assert reader_sdk is not None
     for name in _workflows():
         _, data = _load(name)
         for jid, job in data["jobs"].items():
@@ -122,7 +129,11 @@ def test_node_comes_from_node_version_and_dotnet_is_channel_10():
                 if u.startswith("actions/setup-node@"):
                     assert s["with"] == {"node-version-file": ".node-version"}, (name, jid)
                 if u.startswith("actions/setup-dotnet@"):
-                    assert s["with"]["dotnet-version"] == "10.0.x", (name, jid)
+                    if s.get("name") == "Install the compiler for the shipped House Carl reader":
+                        assert jid == "dotnet" and s["if"] == "runner.os == 'Windows'", (name, jid)
+                        assert s["with"]["dotnet-version"] == reader_sdk[1], (name, jid)
+                    else:
+                        assert s["with"]["dotnet-version"] == "10.0.x", (name, jid)
     _, data = _load("ci.yml")
     assert any(str(s.get("uses", "")).startswith("actions/setup-dotnet@") for s in _steps(data["jobs"]["dotnet"]))
 
@@ -213,7 +224,9 @@ def test_release_runs_only_on_a_tag_or_a_hand_named_tag():
     data, _ = _release_steps()
     assert set(data["on"]) == {"push", "workflow_dispatch"}
     assert data["on"]["push"] == {"tags": ["v*"]}
-    assert data["jobs"]["release"]["permissions"] == {"contents": "write"}
+    assert data["jobs"]["release"]["permissions"] == {
+        "contents": "write", "id-token": "write", "attestations": "write",
+    }
 
 
 def test_release_gates_are_in_order():
@@ -228,10 +241,13 @@ def test_release_gates_are_in_order():
     pip = find("pip install")
     freeze = find("test_codex_definitions.py")
     verify = find("tools/verify-release.sh --local")
+    signer_ref = find('"$GITHUB_REF" == "refs/tags/$TAG"')
+    attest = _index(steps, lambda s: s.get("uses", "").startswith("actions/attest-build-provenance@"))
     publish = find("gh release create")
-    order = [tag, master, changelog, build, freeze, verify, publish]
+    order = [tag, master, changelog, build, freeze, verify, signer_ref, attest, publish]
     assert None not in order, order
-    assert tag < master <= changelog < build < freeze < verify < publish, order
+    assert tag < master <= changelog < build < freeze < verify < signer_ref < attest < publish, order
+    assert steps[attest]["with"]["subject-path"] == "${{ env.ZIP }}"
     assert build < pip, "the build must run before pip writes anything"
     v = steps[verify]["run"]
     for flag in ("--scrubbed", '--expect-commit "$SHA"', '--tag "$TAG"'):

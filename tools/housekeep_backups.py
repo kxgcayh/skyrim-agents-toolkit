@@ -9,10 +9,14 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
+import shutil
 import stat
+import tempfile
 import time
 import zipfile
 
@@ -20,6 +24,15 @@ DAY = 86400
 DEFAULTS = dict(enabled=False, destination="", sources=[], min_age_days=30,
                 keep_local=2, review_days=30, review_seconds=15, obsolete={})
 INTERMEDIATES = {'.obj', '.pch', '.ilk', '.iobj', '.ipdb', '.idb', '.tlog', '.pyc'}
+# X4's own save names: the policy's Forever class is "saves and every copy", and a copy is usually not under save/.
+SAVE_NAME = re.compile(r"^(?:save_\d+|quicksave|autosave_\d+)\.xml(?:\.gz)?(?:\.[^/]+)?$")  # a .bak/.tmp copy too
+
+
+def _is_save_path(low):
+    """A save, or a copy of one with a further suffix (Save3.ess.bak, failed-checkpoint.ess.tmp): as the archive helper."""
+    name = low.rsplit('/', 1)[-1]
+    return (low.endswith(('.ess', '.skse')) or '.ess.' in name or '.skse.' in name or '/egosoft/x4/' in low
+            or ('/save/' in low and low.endswith(('.xml', '.xml.gz'))) or bool(SAVE_NAME.match(name)))
 
 
 class Refused(ValueError):
@@ -56,18 +69,27 @@ def content_hash(path):
     return h.hexdigest()
 
 
+_READS_HELPER = None
+
+
+def _reads_helper():
+    """The archive helper, for its unrecorded read; loaded once a process, since a sweep hashes many thousands of files."""
+    global _READS_HELPER
+    if _READS_HELPER is None:
+        spec = importlib.util.spec_from_file_location('housekeep_archive_reads', Path(__file__).with_name('housekeep_archive.py'))
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        _READS_HELPER = helper
+    return _READS_HELPER
+
+
 def _local_sha256(path):
-    """As ordinary housekeep's blake: its own proof read is not user activity."""
-    p = Path(path)
-    before = p.stat()
-    result = file_hash(p)
-    after = p.stat()
-    if (before.st_size, before.st_mtime_ns, before.st_ino) == (after.st_size, after.st_mtime_ns, after.st_ino):
-        try:
-            os.utime(p, ns=(before.st_atime_ns, after.st_mtime_ns))
-        except OSError:
-            pass  # Conservative: a read veto may remain; never fake idleness.
-    return result
+    """As ordinary housekeep's blake: its own proof read is not user activity, and no timestamp is written to say so."""
+    h = hashlib.sha256()
+    with _reads_helper().open_unrecorded(path) as stream:
+        while block := stream.read(1024 * 1024):
+            h.update(block)
+    return h.hexdigest()
 
 
 def obsolete_reason(path, cfg, expected_hash=None):
@@ -121,7 +143,7 @@ def snapshot_signature(folder, hasher):
 def rolling_protection(path, guard):
     p = Path(path)
     low = p.as_posix().lower()
-    if low.endswith(('.ess', '.skse')) or '/egosoft/x4/' in low or ('/save/' in low and low.endswith(('.xml', '.xml.gz'))):
+    if _is_save_path(low):
         return 'save/profile'
     key = os.path.normcase(os.path.abspath(p))
     if key in guard.tracked or key in guard.links:
@@ -129,7 +151,10 @@ def rolling_protection(path, guard):
     if p.name.lower() in {'audit_log.txt', 'guards-off.log', '.housekeep-keep'} or any(n.lower().startswith('known-good-') for n in p.parts):
         return 'baseline/audit evidence'
     why = guard.why_protected(p)
-    return '' if why == 'backup folder' else why
+    if why != 'backup folder':
+        return why
+    # why_protected stops at its first reason, so "backup folder" can hide an operator's own glob behind it.
+    return 'protected_globs' if any(fnmatch.fnmatch(low, g) for g in guard.globs) else ''
 
 
 def snapshot_refusal(action, cfg, guard, hasher):
@@ -220,12 +245,15 @@ def settings(cfg):
     return out
 
 
-def inventory(folder, protect=lambda p: '', hasher=file_hash):
-    """Whole directory generation; no silent exclusions from a backup."""
+def inventory(folder, protect=lambda p: '', hasher=_local_sha256):
+    """Whole directory generation; no silent exclusions from a backup. Its own proof read leaves the read time alone,
+    or a plan would veto its own next run ('generation recently read')."""
     root = plain_path(folder)
     rows = []
     newest = root.stat().st_mtime
-    read = root.stat().st_atime
+    read = 0.0                          # file reads only: listing a directory is what this very walk does
+    linked = 0                          # bytes in files another hard link also holds: retiring this frees none
+    own = False
     for dp, dirs, files in os.walk(root, followlinks=False, onerror=lambda e: (_ for _ in ()).throw(e)):
         for name in dirs + files:
             p = Path(dp) / name
@@ -237,24 +265,77 @@ def inventory(folder, protect=lambda p: '', hasher=file_hash):
                 raise Refused(f'protected generation: {why}: {p}')
             s = p.stat()
             newest = max(newest, s.st_mtime)
-            read = max(read, s.st_atime)
             if stat.S_ISDIR(s.st_mode):
                 rows.append(dict(path=p.relative_to(root).as_posix()+'/', bytes=0,
                                  sha256=hashlib.sha256(b'').hexdigest(), directory=True))
                 continue
             low = p.as_posix().lower()
-            if low.endswith(('.ess', '.skse')) or ('/save/' in low and low.endswith(('.xml', '.xml.gz'))) or '/egosoft/x4/' in low:
+            if _is_save_path(low):
                 raise Refused('save/profile data needs its separate save policy')
             if not stat.S_ISREG(s.st_mode):
                 raise Refused('non-regular backup member')
+            read = max(read, s.st_atime)
             sha = hasher(p)
             after = p.stat()
             if (s.st_size, s.st_mtime_ns, s.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
                 raise Refused(f'backup changed while hashing: {p}')
+            own = own or after.st_atime > s.st_atime
+            if s.st_nlink > 1:
+                linked += s.st_size
             rows.append(dict(path=p.relative_to(root).as_posix(), bytes=s.st_size, sha256=sha))
     if not any(not r.get('directory') for r in rows):
         raise Refused('empty generation')
-    return dict(files=sorted(rows, key=lambda r: r['path']), newest=newest, last_read=read)
+    # last_read: the latest read before this look. own_reads_recorded: this look's own read was recorded anyway (the
+    # unrecorded open fell back: another owner's file, an ACL), so a later read by someone else could not be told
+    # apart from it; the planner keeps such a generation instead of guessing.
+    return dict(files=sorted(rows, key=lambda r: r['path']), newest=newest, last_read=read, own_reads_recorded=own,
+                linked_bytes=linked)
+
+
+NO_READ_RECORD = ('this drive does not record reads, so a backup still in use cannot be told apart; nothing here is '
+                  'archived (fsutil behavior query disablelastaccess shows the setting)')
+OWN_READS_RECORDED = ("housekeep's own reads of these files are recorded (it may not open them without leaving a trace), "
+                      "so a later read by someone else could not be told apart; kept")
+NO_READ_PROBE = ('whether this drive records reads could not be measured (a network drive, or no probe file could '
+                 'be made), so a backup still in use cannot be told apart; nothing here is archived')
+_READS_RECORDED = {}
+
+
+def source_reads_recorded(folder):
+    """'' when the source's own volume records reads, else the reason nothing there is archived. The probe runs on
+    that volume, in a hidden scratch folder made beside the source's generations (the planner skips dot-names) and
+    removed at once; it is cached per volume. A network drive is never probed."""
+    try:
+        root = Path(folder)
+        dev = root.stat().st_dev
+        if dev not in _READS_RECORDED:
+            if str(root.resolve()).startswith(('\\\\', '//')):
+                return NO_READ_PROBE
+            if os.name == 'nt':
+                import ctypes
+                if ctypes.windll.kernel32.GetDriveTypeW(root.resolve().anchor) == 4:
+                    return NO_READ_PROBE
+            # A short-lived hidden folder in the source (the planner skips dot-names), so `report` writes this much.
+            directory = Path(tempfile.mkdtemp(dir=root, prefix='.housekeep-read-probe-'))
+            try:
+                probe = directory / 'access-probe'
+                probe.write_bytes(b'.')
+                old = time.time() - 3 * DAY
+                os.utime(probe, (old, old))
+                probe.read_bytes()
+                answer = '' if probe.stat().st_atime > old + 3600 else NO_READ_RECORD
+            finally:
+                try:
+                    (directory / 'access-probe').unlink(missing_ok=True)
+                    directory.rmdir()
+                except OSError:
+                    answer = NO_READ_PROBE + '; its probe folder {} could not be removed'.format(directory)
+            if answer.startswith(NO_READ_PROBE):
+                return answer                                    # not cached: the next run probes again
+            _READS_RECORDED[dev] = answer
+        return _READS_RECORDED[dev]
+    except OSError:
+        return NO_READ_PROBE
 
 
 def plan(cfg, protect=lambda p: '', now=None):
@@ -266,6 +347,10 @@ def plan(cfg, protect=lambda p: '', now=None):
             root = Path(source['path'])
             if not root.is_dir():
                 kept.append(dict(path=str(root), reason='source unavailable'))
+                continue
+            why = source_reads_recorded(root)
+            if why:
+                kept.append(dict(path=str(root), reason=why))
                 continue
             candidates = []
             unselected[str(root)] = 0
@@ -288,14 +373,22 @@ def plan(cfg, protect=lambda p: '', now=None):
                     reason = 'generation too recent/active'
                 elif snap['last_read'] > now - cfg.get('active_hours', 48) * 3600:
                     reason = 'generation recently read'
+                elif snap['own_reads_recorded']:
+                    reason = OWN_READS_RECORDED
                 elif all(Path(f['path']).suffix.lower() in INTERMEDIATES for f in snap['files'] if not f.get('directory')):
                     reason = 'only disposable intermediates; cleanup separately, do not archive'
+                if not reason:
+                    try:
+                        reason = retired_twin(c['destination'], p, snap['files'], c['obsolete'])
+                    except OSError as exc:
+                        reason = 'could not check the vault for a retired twin: {}'.format(exc)
                 if reason:
                     kept.append(dict(path=str(p), reason=reason))
                 else:
                     actions.append(dict(path=str(p), source=str(root), purpose=source['reason'],
                         files=snap['files'], bytes=sum(f['bytes'] for f in snap['files']),
-                        object_id=digest(snap['files']), newest=newest))
+                        frees_bytes=sum(f['bytes'] for f in snap['files']) - snap['linked_bytes'],
+                        object_id=digest(snap['files']), newest=newest, last_read=snap['last_read']))
     return dict(v=1, kind='cold-backup-archive', created=now, config_sha256=digest(c),
                 destination=c['destination'], actions=actions, kept=kept, local_reserves=reserves,
                 unselected_entries=unselected)
@@ -318,6 +411,17 @@ def verify_object(path, files, deadline=float('inf')):
                 raise Refused('archive member hash/size mismatch')
 
 
+def _zip_unrecorded(z, path, name):
+    """z.write without recording a read of the source, so a failed apply's retry is not refused for its own read."""
+    info = zipfile.ZipInfo.from_file(path, name)
+    if info.is_dir():
+        z.write(path, name)
+        return
+    info.compress_type = zipfile.ZIP_DEFLATED
+    with _reads_helper().open_unrecorded(path) as source, z.open(info, 'w', force_zip64=True) as target:
+        shutil.copyfileobj(source, target, 1024 * 1024)
+
+
 def write_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -326,12 +430,14 @@ def write_json(path, value):
         stream.write('\n')
 
 
-def apply(doc, cfg, recycler, approved_sha256, protect=lambda p: ''):
+def apply(doc, cfg, recycler, approved_sha256, protect=lambda p: '', result=None):
+    """Rows are appended to `result` as each generation finishes, so a caller can
+    still report what was already recycled when a later generation refuses."""
     c = settings(cfg)
     if not c['enabled'] or digest(doc) != approved_sha256 or doc.get('config_sha256') != digest(c) or doc.get('kind') != 'cold-backup-archive':
         raise Refused('exact plan/config approval mismatch')
     dest = plain_path(c['destination'])
-    result = []
+    result = [] if result is None else result
     for source in {a['source'] for a in doc['actions']}:
         reserve = doc.get('local_reserves', {}).get(source, [])
         if len(reserve) < c['keep_local']:
@@ -348,6 +454,16 @@ def apply(doc, cfg, recycler, approved_sha256, protect=lambda p: ''):
         current = inventory(p, protect)
         if current['files'] != a['files'] or current['newest'] != a['newest'] or digest(a['files']) != a['object_id'] or sum(f['bytes'] for f in current['files']) != a['bytes']:
             raise Refused('backup changed since plan')
+        if 'last_read' not in a:
+            raise Refused('plan predates the read check; plan again')
+        twin = retired_twin(dest, p, current['files'], c['obsolete'])
+        if twin:
+            raise Refused(twin)
+        # Recorded read times only, never the clock: a read by anyone since the plan's look refuses.
+        if current['own_reads_recorded']:
+            raise Refused(OWN_READS_RECORDED)
+        if current['last_read'] > a['last_read']:
+            raise Refused('backup read since the plan (someone may be using it); original retained')
         return p
     # Refuse any already-stale member before the first archive or retirement.
     for a in doc['actions']:
@@ -368,7 +484,7 @@ def apply(doc, cfg, recycler, approved_sha256, protect=lambda p: ''):
             with stream:
                 with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as z:
                     for row in a['files']:
-                        z.write(p / row['path'], row['path'])
+                        _zip_unrecorded(z, p / row['path'], row['path'])
             verify_object(partial, a['files'])
             if inventory(p, protect)['files'] != a['files']:
                 raise Refused('backup changed during archive; original retained')
@@ -381,6 +497,10 @@ def apply(doc, cfg, recycler, approved_sha256, protect=lambda p: ''):
                       object_id=a['object_id'], files=a['files'], archive_sha256=file_hash(target),
                       archived_at=time.time(), usefulness='potentially useful; retain until proven obsolete')
         receipt = dest / 'records' / (record_id + '.json')
+        # Again here: a prune that began while the zip was written (its .pending appears now) retires this record.
+        twin = retired_twin(dest, p, a['files'], c['obsolete'])
+        if twin:
+            raise Refused(twin + '; its archive is kept, the original was not touched')
         if receipt.exists():
             old = json.loads(receipt.read_text(encoding='utf-8'))
             if any(old.get(k) != record[k] for k in ('source', 'object_id', 'files', 'archive_sha256')):
@@ -433,6 +553,29 @@ def review(cfg, budget=None):
                     raise Refused('retirement receipt mismatch')
                 rows.append(dict(id=record['id'], state='retired', reason='explicitly approved obsolete backup'))
                 continue
+            pending = _pending_path(dest, record['id'])
+            pending_sha256 = None
+            if _marker(pending):
+                plain_path(pending)
+                try:
+                    pending_bytes = pending.read_bytes()
+                    marker = json.loads(pending_bytes)
+                except ValueError:
+                    raise Refused('pending retirement record unreadable: {}'.format(pending)) from None
+                if (not isinstance(marker, dict) or marker.get('id') != rid or marker.get('archive_stem') != oid
+                        or marker.get('archive_sha256') != record['archive_sha256']):
+                    raise Refused('pending retirement record mismatch')
+                pending_sha256 = hashlib.sha256(pending_bytes).hexdigest()
+                if _provably_gone(target):
+                    if c['obsolete'].get(record['id'], {}) != marker.get('obsolescence'):
+                        raise Refused('stale pending retirement record: its archive is gone, but the obsolete '
+                                      'declaration it was approved under changed; {} is kept for review. Restore that '
+                                      'declaration to finish the retirement, or decide by hand'.format(pending))
+                    rows.append(dict(id=record['id'], state='retired', pending=True,
+                                     reason='an interrupted prune recycled it; the next prune writes its tombstone'))
+                    continue
+                if not os.path.lexists(target):
+                    raise Refused('vault not reachable: cannot tell whether an interrupted prune recycled this archive')
             plain_path(target)
             if file_hash(target, deadline) != record['archive_sha256']:
                 raise Refused('archive checksum changed')
@@ -440,8 +583,12 @@ def review(cfg, budget=None):
             decision = c['obsolete'].get(record['id'], {})
             if decision.get('basis') == 'operator-confirmed-obsolete' and decision.get('reason') and decision.get('evidence'):
                 state, why = 'review deletion', 'explicit obsolescence declaration; separate exact-plan approval required'
-            rows.append(dict(id=record['id'], source=record['source'], archive=str(target), state=state,
-                             reason=why, obsolescence=decision, archive_sha256=record['archive_sha256']))
+            row = dict(id=rid, source=record['source'], archive=str(target), state=state,
+                       reason=why, obsolescence=decision, archive_sha256=record['archive_sha256'])
+            if pending_sha256 is not None and rid not in c['obsolete']:
+                row.update(clear_pending_sha256=pending_sha256,
+                           reason='archive verified and obsolete declaration withdrawn; prune can set the marker aside')
+            rows.append(row)
         except TimeoutError:
             rows.append(dict(id=record['id'], state='deferred', reason='review time budget reached'))
         except (OSError, Refused) as exc:
@@ -457,7 +604,7 @@ def prune_plan(cfg):
     rows = review(cfg, budget=float('inf'))
     if any(r['state'] in {'failed', 'unavailable', 'deferred'} for r in rows):
         raise Refused('vault verification incomplete; no deletion plan')
-    retire = [r for r in rows if r['state'] == 'review deletion']
+    retire = [dict(r, archive_stem=Path(r['archive']).stem) for r in rows if r['state'] == 'review deletion']
     by_object = {}
     for path in (Path(c['destination']) / 'records').glob('*.json'):
         rec = json.loads(path.read_text(encoding='utf-8'))
@@ -468,43 +615,191 @@ def prune_plan(cfg):
         p = Path(c['destination']) / 'objects' / (oid + '.zip')
         if set(refs) <= ids and p.exists():
             objects.append(dict(path=str(p), sha256=file_hash(p), record_ids=sorted(refs)))
-    return dict(v=1, kind='obsolete-backup-prune', config_sha256=digest(c),
-                records=retire, objects=sorted(objects, key=lambda r: r['path']))
+    doc = dict(v=1, kind='obsolete-backup-prune', config_sha256=digest(c),
+               records=retire, objects=sorted(objects, key=lambda r: r['path']))
+    clear_pending = [dict(id=r['id'], marker_sha256=r['clear_pending_sha256'],
+                          archive=r['archive'], archive_sha256=r['archive_sha256'])
+                     for r in rows if 'clear_pending_sha256' in r]
+    if clear_pending:
+        doc['clear_pending'] = clear_pending
+    return doc
 
 
 def prune(doc, cfg, approved_sha256, recycler=None):
     """Unique backup bytes are tier 2: recycle after exact revalidation, never unlink."""
+    from modding_harness.locking import exclusive
+
+    c = settings(cfg)
+    if not c['enabled']:
+        raise Refused('backup archive disabled')
+    dest = Path(c['destination'])
+    if not dest.is_dir():
+        raise Refused('backup vault unavailable/not initialized')
+    with exclusive(plain_path(dest / '.retirement.lock'), wait=0):
+        return _prune_locked(doc, cfg, approved_sha256, recycler, dest)
+
+
+def _prune_locked(doc, cfg, approved_sha256, recycler, dest):
     if digest(doc) != approved_sha256 or doc != prune_plan(cfg):
         raise Refused('exact deletion plan/config/evidence approval mismatch')
-    dest = Path(settings(cfg)['destination'])
+    for row in review(cfg, budget=float('inf')):
+        if row.get('pending'):
+            marker = _pending_path(dest, row['id'])
+            tomb = dest / 'retired' / (row['id'] + '.json')
+            if not tomb.exists():
+                write_json(tomb, dict(json.loads(marker.read_text(encoding='utf-8')), retired_at=time.time(),
+                                      finalized_after_interruption=True))
     removed = []
     for row in doc['objects']:
         p = plain_path(row['path'])
         if p.parent != dest / 'objects' or file_hash(p) != row['sha256']:
             raise Refused('archive changed before removal')
         removed.append(str(p))
+    if removed and recycler is None:
+        raise Refused('tier 2 backup payload requires a Recycle Bin route; no permanent fallback')
+    for row in doc.get('clear_pending', []):
+        marker = plain_path(_pending_path(dest, row['id']))
+        evidence = plain_path(marker.with_suffix('.cleared-' + row['marker_sha256']))
+        if evidence.exists() or file_hash(marker) != row['marker_sha256']:
+            raise Refused('pending retirement marker changed before recovery')
+        marker.rename(evidence)
+    # Before any archive goes: a record of what this prune retires. A prune killed between the recycle and the
+    # tombstones leaves these; review() then counts an archive that is provably gone as retired, so the vault stays
+    # prunable, and the next prune writes the tombstones.
+    for row in doc['records']:
+        _write_replacing(_pending_path(dest, row['id']), dict(row, pending_at=time.time(),
+                                                              approved_plan_sha256=approved_sha256))
     if removed:
-        if recycler is None:
-            raise Refused('tier 2 backup payload requires a Recycle Bin route; no permanent fallback')
         results = recycler(removed)
         failures = {p:results.get(p, 'no recycler result') for p in removed
                     if results.get(p, 'no recycler result') is not None}
-        if failures:
-            # Never invalidate restore receipts for an archive the recycler refused. Those it DID take are gone, and a
-            # record with neither its archive nor a tombstone fails review and blocks every later prune of the vault.
-            gone = {rid for row in doc['objects'] if str(plain_path(row['path'])) not in failures for rid in row['record_ids']}
-            _retire(doc, dest, approved_sha256, gone)
-            raise Refused('backup recycling incomplete: {} recycled, {} failed/left in place: {}'.format(
-                len(removed)-len(failures), len(failures), failures))
-    _retire(doc, dest, approved_sha256)
+    else:
+        failures = {}
+    # Tombstone what actually went, before reporting what did not. An archive already in the Bin with no tombstone reads
+    # as a failed checksum for ever, and its "vault verification incomplete" then blocks every later prune plan.
+    # Never invalidate restore receipts for an archive the recycler refused.
+    # What the recycler reported but is really gone (its call failed after the move) counts as gone: only bytes still on
+    # disk may hold a tombstone back. A path that cannot be checked (a share that dropped) counts as still there, and so
+    # does one the recycler called recycled that is still on disk.
+    for p in removed:
+        if p not in failures and _present(p):
+            failures[p] = 'reported recycled but still present'
+    refused = {Path(p).stem for p in failures if _present(p)}
+    for row in doc['records']:
+        if row['archive_stem'] in refused:
+            continue
+        tomb = dest / 'retired' / (row['id'] + '.json')
+        if not tomb.exists():
+            write_json(tomb, dict(row, retired_at=time.time(), approved_plan_sha256=approved_sha256))
+    for row in doc['records']:
+        # This run's own marker goes once it is redundant: its tombstone exists, or its archive is provably still in
+        # place. Anything uncertain keeps it: that is the case it exists for.
+        tomb = dest / 'retired' / (row['id'] + '.json')
+        archive = dest / 'objects' / (row['archive_stem'] + '.zip')
+        if tomb.exists() or _still_in_place(archive):
+            try:
+                _pending_path(dest, row['id']).unlink()
+            except OSError:
+                pass  # silent-ok: an inert marker (its tombstone exists, or its archive is in place) left behind
+    if failures:
+        raise Refused('backup recycling incomplete: {} recycled, {} failed/left in place: {}'.format(
+            len(removed)-len(failures), len(failures), failures))
     return removed
 
 
-def _retire(doc, dest, approved_sha256, only=None):
-    for row in doc['records']:
-        tomb = dest / 'retired' / (row['id'] + '.json')
-        if (only is None or row['id'] in only) and not tomb.exists():
-            write_json(tomb, dict(row, retired_at=time.time(), approved_plan_sha256=approved_sha256))
+def _pending_path(dest, record_id):
+    return Path(dest) / 'retired' / (record_id + '.pending')
+
+
+def _marker(path):
+    """True when the marker exists, False when it does not; any other error (an unreachable share) raises:
+    Path.exists() reads every OSError as "absent" (release review 2026-12-01)."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError as e:
+        if getattr(e, 'winerror', None) in _NETWORK_GONE:
+            raise                      # Windows reports a vanished share (WinError 53, ...) as FileNotFoundError
+        vault = Path(path).parent.parent
+        anchor = vault.anchor
+        if anchor:
+            os.lstat(anchor)           # a vanished mapped drive (WinError 3/15) has no root either: that raises
+        # A first archive can create multiple nested directories. Find the nearest real parent without
+        # treating a network failure on an existing parent as an ordinary missing directory.
+        for folder in (vault, *vault.parents):
+            try:
+                info = os.lstat(folder)
+            except FileNotFoundError as missing:
+                if getattr(missing, 'winerror', None) in _NETWORK_GONE:
+                    raise
+                continue
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                raise OSError('the vault parent is not a plain directory: {}'.format(folder))
+            with os.scandir(folder) as entries:
+                next(entries, None)
+            return False
+        raise
+    return True
+
+
+_NETWORK_GONE = frozenset((51, 53, 54, 59, 64, 67, 1219, 1222, 1231))   # bad/unreachable network path or share
+
+
+def retired_twin(dest, source_path, files, obsolete=()):
+    """Why a generation must stay local: a backup with its exact path and content was retired as obsolete, is being
+    retired, or is declared obsolete (the next approved prune retires it). Its record id would be that one's, so
+    archiving it would reuse that receipt: the new copy would read as retired, restore would refuse it, and a prune
+    could recycle its archive. Raises OSError when the vault cannot be checked."""
+    rid = digest(dict(source=str(source_path), files=files))
+    retired = Path(dest) / 'retired'
+    if rid in obsolete or _marker(retired / (rid + '.json')) or _marker(retired / (rid + '.pending')):
+        return ('a backup with this exact path and content was retired or declared obsolete; kept local (archiving it '
+                'would reuse that record). To keep it, rename or move the folder (a new path is archived as a new '
+                'backup); otherwise recycle it yourself')
+    return ''
+
+
+def _write_replacing(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + '.part')
+    with part.open('w', encoding='utf-8') as stream:
+        stream.write(json.dumps(value, indent=2) + '\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(part, path)
+
+
+def _still_in_place(target):
+    try:
+        return stat.S_ISREG(os.lstat(target).st_mode)
+    except OSError:
+        return False
+
+
+def _provably_gone(target):
+    """The archive is gone AND its folder is reachable. A vault on a share that is not mounted, or a missing parent,
+    also raises FileNotFoundError for the archive: that is "cannot tell", never "gone"."""
+    try:
+        parent = target.parent
+        before = os.lstat(parent)
+        try:
+            os.lstat(target)
+        except FileNotFoundError as exc:
+            if getattr(exc, 'winerror', None) in _NETWORK_GONE:
+                return False
+            with os.scandir(parent) as entries:
+                next(entries, None)
+            after = os.lstat(parent)
+            return (stat.S_ISDIR(before.st_mode) and stat.S_ISDIR(after.st_mode)
+                    and (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino))
+    except OSError:
+        return False
+    return False
+
+
+def _present(path):
+    """Hold a retirement whenever the archive is still present or its absence cannot be proved."""
+    return not _provably_gone(Path(path))
 
 
 def restore(receipt, destination):
@@ -565,6 +860,10 @@ def recycle_bin_usage(*, shell32=None):
     if shell32 is None:
         if os.name != 'nt':
             return None
+        if (os.environ.get('PYTEST_CURRENT_TEST') or os.environ.get('HARNESS_FIXTURE_ROOT'))                 and not os.environ.get('HOUSEKEEP_REAL_BIN_IN_TESTS'):
+            # No test reaches the real Bin (Windows' total reads every Bin record: minutes with a large Bin). Said, not
+            # silent: the note reports it, so a real run that inherited a test marker shows why it has no answer.
+            raise OSError('Recycle Bin not queried: test environment (PYTEST_CURRENT_TEST/HARNESS_FIXTURE_ROOT set)')
         shell32 = ctypes.WinDLL('shell32', use_last_error=True)
     Info = _recycle_bin_info_type(ctypes.sizeof(ctypes.c_void_p))
     info = Info()
@@ -580,18 +879,57 @@ def recycle_bin_usage(*, shell32=None):
     return dict(bytes=info.bytes, items=info.items)
 
 
-def recycle_bin_note(cfg, *, query=None):
+RECYCLE_BIN_CHECK_SECONDS = 24 * 3600
+
+
+def recycle_bin_note(cfg, *, query=None, now=None):
+    """The session-start warning when the Recycle Bin is large (the user's rule: it is emptied deliberately).
+
+    Windows computes the total by reading the Bin's own records, which costs a lot with tens of thousands of items, so
+    the query runs at most once every 24 hours (user ruling 2026-11-29) and its answer, or its failure, is cached in
+    .claude/diag/housekeep/recycle-bin.json. Housekeep never lists or opens the Bin's contents. Every finding is
+    reported: a cache that cannot be written never hides the size or the failure."""
     threshold = cfg.get('recycle_bin_warn_gib', 10)
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or threshold < 0:
+        return 'Recycle Bin warning off: recycle_bin_warn_gib must be a number >= 0, not {!r}'.format(threshold)
     if not threshold:
         return ''
+    now = time.time() if now is None else now
+    cache = Path(cfg['root']) / '.claude/diag/housekeep/recycle-bin.json'
+    record = None
     try:
-        usage = (query or recycle_bin_usage)()
+        record = json.loads(cache.read_text(encoding='utf-8'))
+        if not (0 <= now - float(record['checked']) < RECYCLE_BIN_CHECK_SECONDS):
+            record = None
+    except (OSError, ValueError, KeyError, TypeError):
+        record = None  # silent-ok: no usable cache means query now
+    if record is None:
+        try:
+            usage = (query or recycle_bin_usage)()
+            record = {'checked': now, 'usage': usage}
+        except (OSError, ValueError, TypeError) as exc:
+            record = {'checked': now, 'error': str(exc)}
+        if record.get('usage', 0) is not None or 'error' in record:   # no Bin here (None) is not an answer to keep
+            try:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_bytes(json.dumps(record).encode('utf-8'))
+            except OSError as exc:
+                record['cache_error'] = str(exc)
+    notes = []
+    try:
+        when = time.strftime('%Y-%m-%d %H:%M', time.localtime(float(record['checked'])))
+        if record.get('error'):
+            notes.append('Recycle Bin usage unavailable (checked {}): {}'.format(when, record['error']))
+        usage = record.get('usage')
         if usage is not None and usage['bytes'] >= threshold * 1024**3:
-            return 'Recycle Bin is {:.1f} GiB logical ({} items); review and empty deliberately'.format(
-                usage['bytes']/1024**3, usage['items'])
-    except (OSError, ValueError, TypeError) as exc:
-        return 'Recycle Bin usage unavailable: '+str(exc)
-    return ''
+            notes.append('Recycle Bin is {:.1f} GiB logical ({} items, checked {}); review and empty deliberately'.format(
+                usage['bytes'] / 1024**3, usage['items'], when))
+    except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
+        notes.append('Recycle Bin usage unavailable: malformed cache ({})'.format(exc))
+    if record.get('cache_error'):
+        notes.append('Recycle Bin check cache not written ({}); the Bin is queried every sweep until it is'.format(
+            record['cache_error']))
+    return '; '.join(notes)
 
 
 def periodic_note(cfg):
@@ -635,6 +973,7 @@ def main(argv, cfg, recycler, protect=lambda p: ''):
     q.add_argument('receipt')
     q.add_argument('--to', required=True)
     a = p.parse_args(argv)
+    done = []
     try:
         if a.command in ('report', 'plan'):
             doc = plan(cfg, protect)
@@ -642,7 +981,7 @@ def main(argv, cfg, recycler, protect=lambda p: ''):
                 Path(a.output).write_text(json.dumps(doc, indent=2)+'\n', encoding='utf-8')
             print(json.dumps(dict(plan=doc, approval_sha256=digest(doc)), indent=2))
         elif a.command == 'apply':
-            rows = apply(json.loads(Path(a.plan).read_text(encoding='utf-8')), cfg, recycler, a.approved_plan_sha256, protect)
+            rows = apply(json.loads(Path(a.plan).read_text(encoding='utf-8')), cfg, recycler, a.approved_plan_sha256, protect, done)
             print(json.dumps(rows, indent=2))
             return int(any(not r['recycled'] for r in rows))
         elif a.command == 'prune-plan':
@@ -650,8 +989,12 @@ def main(argv, cfg, recycler, protect=lambda p: ''):
             Path(a.output).write_text(json.dumps(doc, indent=2)+'\n', encoding='utf-8')
             print(json.dumps(dict(plan=doc, approval_sha256=digest(doc)), indent=2))
         elif a.command == 'prune':
-            recycled = prune(json.loads(Path(a.plan).read_text(encoding='utf-8')), cfg, a.approved_plan_sha256, recycler)
-            print(json.dumps(dict(permanently_deleted=[], recycled=recycled, failed=[]), indent=2))
+            doc = json.loads(Path(a.plan).read_text(encoding='utf-8'))
+            recycled = prune(doc, cfg, a.approved_plan_sha256, recycler)
+            report = dict(permanently_deleted=[], recycled=recycled, failed=[])
+            if doc.get('clear_pending'):
+                report['recovered_pending'] = [row['id'] for row in doc['clear_pending']]
+            print(json.dumps(report, indent=2))
         elif a.command == 'review':
             rows = review(cfg)
             print(json.dumps(rows, indent=2))
@@ -661,4 +1004,7 @@ def main(argv, cfg, recycler, protect=lambda p: ''):
         return 0
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         print('BACKUP ARCHIVE REFUSED: '+str(exc))
+        if done:
+            print('Completed before the refusal (archived; recycled unless an error is shown):')
+            print(json.dumps(done, indent=2))
         return 2

@@ -36,7 +36,17 @@ if ! printf '%s' "$TAG" | grep -qE '^v[0-9]+(\.[0-9]+)*$'; then
     die "first argument must be a tag like v3.9 (got '${TAG:-<none>}')"
 fi
 VERSION="${TAG#v}"
-RELEASE_SLUG=$("${PYTHON:-python}" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["name"])' "$REPO_DIR/package.json") || die "cannot read release slug from package.json"
+# Fork: macOS ships no bare `python`, so try python3 first. PYTHON still overrides.
+PY="${PYTHON:-}"
+if [ -z "$PY" ]; then
+  for cand in python3 python; do
+    p=$(command -v "$cand" 2>/dev/null) || continue
+    case "$p" in *WindowsApps*) continue ;; esac     # the Store launcher prints an advert instead of running
+    if "$p" -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1; then PY="$p"; break; fi
+  done
+fi
+[ -n "$PY" ] || die "no Python 3 found (set PYTHON)"
+RELEASE_SLUG=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["name"])' "$REPO_DIR/package.json") || die "cannot read release slug from package.json"
 
 # --- where the pack goes -----------------------------------------------------
 # Canonical home, decided 2026-09-09: the game root's _CLAUDE_OUTPUT, because a
@@ -75,7 +85,7 @@ printf 'pack home: %s\n' "$DEST"
 if [ ! -f "$DEST/$ZIP_NAME" ]; then
     printf 'downloading %s from release %s...\n' "$ZIP_NAME" "$TAG"
     gh release download "$TAG" --repo WingedGuardian/skyrim-ai-assistant-toolkit \
-        --pattern '*.zip' --dir "$DEST" --clobber \
+        --pattern "$ZIP_NAME" --dir "$DEST" --clobber \
         || die "gh release download failed for $TAG (is the release published?)"
 fi
 [ -f "$DEST/$ZIP_NAME" ] || die "expected asset $ZIP_NAME not present after download -- \

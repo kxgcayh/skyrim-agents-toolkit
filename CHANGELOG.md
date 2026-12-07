@@ -1,8 +1,17 @@
 # Changelog
 
-## Unreleased
+## v4.4.1 — 2026-12-05
 
-- Shared preservation core pinned to b86c709, unchanged from v4.1.0.
+Merged upstream WingedGuardian/skyrimvr-claude-toolkit 4.4.1 (6b7d8600).
+
+- The fork also removes its ZIP-upgrade commands (`upgrade-*`). The unused `installation.py` remains in the hash-pinned shared core.
+- The fork syncs through Git merges. It omits upstream's self-updater (`update-check`, `update-fetch`, `update-stage`, `update-apply`, `update-clear-failed`, and the `toolkit-update` skill). The unused shared modules remain hash-pinned.
+- The DevBench knowledgebase labels SE/AE paused-game guidance and upstream VR menu results measured with DevBench 1.39.0.
+- Shared preservation core pinned to cc0ad89.
+
+- The fork uses its setup-rendered agy hook for Antigravity and omits the upstream adapter in `tools/adapters/antigravity`.
+
+### Fork changes
 
 - **Codex hook parity:** Capture the session charter and show the ledger on prompts. Report save changes after tool calls. Run `/hooks` to re-approve your Codex hooks.
 
@@ -39,6 +48,14 @@
   the report names the file and its sha256, or says no userlist was applied. Read-only, never auto-detected.
 - **tri-topology (new, read-only):** `tools/tri-topology.py` says whether a FaceGen `.tri` fits the SSE mesh it morphs
   (vertex count and triangle set per skinned shape), stdlib only so it runs without PyNifly. Recipe: skill `skyrim-nif`.
+### Upstream changes included
+
+- **v4.4.0** attests release ZIPs, checks attestations where GitHub CLI can verify them, improves archive restore and recycle reporting, and resolves readable incoming PowerShell moves.
+- **v4.3.2** hardens protected-path parsing across bash, PowerShell and `cmd /c`. VR headless runs preserve SkyrimNet databases and keep SteamVR files from an intervening SteamVR update.
+- **v4.3.1** validates staged House Carl plugins with the full reader, and tightens PowerShell splat handling and backup retention.
+- **v4.3.0** adds BodySlide and Outfit Studio guard rules, hidden housekeeping and vault helpers, and refusal of detached helper launches.
+- **v4.2.0** adds What's here, visual attribution and optional ToolkitProbe for SE/AE and VR, runtime-specific companion guidance, Antigravity support, and an OpenCode live guard check. It fixes short FormID resolution in `skyrim-winner` and guards SkyLink SE/AE plugin install, clean and sort calls. VR headless runs preserve Devkit controls and track helper ownership.
+
 
 ## v4.1.0 — 2026-11-14
 
@@ -618,7 +635,7 @@ Defects found and fixed during the v4 work, in features 3.9.1 did not have: Code
 
 ## v3.9.1 — 2026-09-09
 
-### 🔒 Security / safety
+### Security / safety
 
 - **`hook-canary.sh` could never go back to green: one blind event pinned it red forever.** It
   branched on the existence of a `.blind` marker and never compared it against the good heartbeat,
@@ -648,7 +665,7 @@ Defects found and fixed during the v4 work, in features 3.9.1 did not have: Code
   4,620 ms that motivated raising it — so this is headroom, not a fix. **SessionStart was
   already 120s before this arc**; only the four PreToolUse entries changed here.
 
-### 📉 Corrections to what v3.9 claimed
+### Corrections to what v3.9 claimed
 
 - **v3.9's closing claim that "the real fix is the ~20 forking `echo | grep` pipelines" is
   withdrawn.** In-hook instrumentation measured `protect-bash.sh`'s entire body at **375 ms median**
@@ -657,7 +674,7 @@ Defects found and fixed during the v4 work, in features 3.9.1 did not have: Code
   dropped — it would have rewritten the matching core of a 313-line delete guard for an
   unmeasurable gain.
 
-### 🧰 Release process
+### Release process
 
 - **The Nexus pack now has one home and one shape, enforced by a script and a test.**
   Across eleven releases it landed in six shapes and four places: v3.5 and v3.5.3 shipped
@@ -675,13 +692,13 @@ Defects found and fixed during the v4 work, in features 3.9.1 did not have: Code
   block from CHANGELOG.md yielded 147 lines of raw markdown where the pasteable version was
   63 — the Nexus box renders a flat list, so it is a rewrite, not an extract.
 
-### 📚 Documentation
+### Documentation
 
 - **PyFFI/PyNifly recipes moved out of the always-loaded `CLAUDE.md` into the path-scoped
   `skyrim-nif` skill.** The HARD LIMITS stay in `CLAUDE.md` — a "never do X" rule must not sit
   behind a loading condition. `CLAUDE.md` drops 2,200 chars.
 
-### ⚠ Known, not fixed
+### Known, not fixed
 
 - **A hook run from the wrong directory resolves a plausible-but-wrong install root and silently
   allows.** `protect-bash.sh` derives its root from its own location; a byte-identical copy run from
@@ -692,7 +709,7 @@ Defects found and fixed during the v4 work, in features 3.9.1 did not have: Code
 
 ## v3.9
 
-### 🔒 Security / safety — read this one
+### Security / safety — read this one
 
 - **A safety hook that runs out of time is IGNORED, and every hook here was
   configured 5 seconds -- three of the four; the fourth was 15.** MEASURED: a `PreToolUse` hook whose refusal arrives after
@@ -705,7 +722,7 @@ Defects found and fixed during the v4 work, in features 3.9.1 did not have: Code
   running) could silently disarm the delete guard. **All five hooks now use a 30s
   timeout**, re-verified: the same over-long hook now blocks correctly.
 
-  ⚠ `tools/hook-canary.sh` cannot detect this class. The hook is alive and *does*
+  `tools/hook-canary.sh` cannot detect this class. The hook is alive and *does*
   receive its payload — it simply answers too late. Every liveness check added after
   the inert-hook incident is blind to it.
 
@@ -719,7 +736,7 @@ Defects found and fixed during the v4 work, in features 3.9.1 did not have: Code
   and the release build **refuses** to produce a payload containing it. Claude reads
   both files and writes only to the local one.
 
-  ⚠ **If you have notes in `KNOWLEDGEBASE.md` from an older version, move them across
+  **If you have notes in `KNOWLEDGEBASE.md` from an older version, move them across
   before you next update.** This change protects future accumulation; it cannot
   recover what a past extract already overwrote.
 
@@ -742,11 +759,11 @@ Defects found and fixed during the v4 work, in features 3.9.1 did not have: Code
   anywhere reporting it. (An earlier draft of this entry blamed the five-week
   inert-hook window; that was wrong, and reading the backup hook in full disproved it.)
 
-  ⚠ **The snapshot is the protection; the alarm is a convenience on top of it.** An
+  **The snapshot is the protection; the alarm is a convenience on top of it.** An
   update that replaces a 100 KB knowledgebase with a 140 KB shipped one is a total
   loss that shrinks nothing and will not alarm.
 
-  ⚠ **The rotation never prunes the oldest, the newest, or the largest stored copy of
+  **The rotation never prunes the oldest, the newest, or the largest stored copy of
   a watched file.** Every session after an unnoticed loss snapshots the damaged file,
   so a plain oldest-first rotation walks the good copy off the end a few sessions
   later — worse than having no store, because it looks like protection the whole time.
@@ -766,7 +783,7 @@ first three were introduced by the fixes above.
   `shutil.rmtree('C:\\Games\\Skyrim VR')` — which is how you *write* a Windows path
   in Python or PowerShell source — produced **no hook output at all**, and no output
   means allow. The pre-v3.9 rule was separator-agnostic, so this was a regression.
-  ⚠ The 7,641-command replay could not see it: no historical command spells the
+  The 7,641-command replay could not see it: no historical command spells the
   install that way. **Replay prices over-blocking well and under-blocking not at all.**
 - **The knowledgebase guard was slowest exactly when it had something to say.** With a
   full snapshot store and three alarms it took 21.7 s idle and 39.3 s under load,
@@ -813,7 +830,7 @@ toolkit checkout and `C:/Temp/skyrim-notes.txt` were, and are verified.
   install**. The guard now resolves the real install root, from the hooks' own
   location plus paths recorded by `setup.sh`.
 
-  ⚠ Worth stating because it changes what a fix would have to be: **a shell parser
+  Worth stating because it changes what a fix would have to be: **a shell parser
   would not have fixed this.** It would bind the verb to its target correctly and
   still refuse, because the *target* matched. The defect was path recognition, not
   scoping.
@@ -840,7 +857,7 @@ toolkit checkout and `C:/Temp/skyrim-notes.txt` were, and are verified.
 
 ## v3.8.3 — 2026-09-06
 
-### 🔒 Security / safety — read this one
+### Security / safety — read this one
 
 - **Every safety hook in this toolkit was INERT, and is now fixed.** They fired on
   every call, read **zero bytes**, fell through their first guard and exited 0 —
@@ -902,7 +919,7 @@ toolkit checkout and `C:/Temp/skyrim-notes.txt` were, and are verified.
   from `CLAUDE_PROJECT_DIR`, falling back to their own location, so backups, audit
   log and snapshots land in the right place on any install.
 
-### ⚠ Breaking
+### Breaking
 
 - **`cosave-info` / `cosave-cli.sh` now use exit codes.** Previously *every* path
   exited **0**, including for a file that is not a co-save at all, so any script
@@ -1059,7 +1076,7 @@ toolkit checkout and `C:/Temp/skyrim-notes.txt` were, and are verified.
 
 ### Changed
 
-- ⚠ **`crash-triage` has a new non-zero exit.** A run that previously printed
+- **`crash-triage` has a new non-zero exit.** A run that previously printed
   `RESULT: OK` and exited 0 can now print `RESULT: PARSER DEGRADED` and exit **1**
   when the guards above trip. If you gate a script on its exit code, note that 1
   now also means "the report above covers only the dumps that parsed". Exit 2

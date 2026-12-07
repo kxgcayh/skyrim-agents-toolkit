@@ -286,6 +286,24 @@ def test_s5_hostile_nesting_under_the_size_cap_is_rejected_not_raised(tmp_path, 
     assert got.lifts == [] and got.rejected and got.reason
 
 
+
+@pytest.mark.parametrize("exc", [RecursionError, TypeError, KeyError], ids=["recursion", "type", "key"])
+def test_the_reader_never_raises_whatever_the_parser_throws(tmp_path, monkeypatch, exc):
+    """l2-state-never-raises, independent of the interpreter: Python 3.15's json.loads parses a 60,000-deep nesting
+    without RecursionError, so the hostile payload above no longer reaches the catch-all. Force an exception that is
+    neither OSError nor ValueError out of the reader and require a rejected State, not a raise."""
+    st = _state()
+    p = tmp_path / ".skyguard" / "state.json"
+    p.parent.mkdir(parents=True)
+    p.write_text("{}", encoding="ascii")
+
+    def boom(*_a, **_k):
+        raise exc("injected")
+
+    monkeypatch.setattr(st, "_read", boom)
+    got = st.read(str(p))
+    assert got.lifts == [] and got.rejected and got.reason
+
 def test_the_session_start_is_the_last_start_line(tmp_path):
     """A resume appends a second `start`; a lift made before it must not be honoured after it."""
     st = _state()

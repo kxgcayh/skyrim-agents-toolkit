@@ -13,6 +13,7 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from conftest import REPO  # noqa: E402
@@ -176,12 +177,110 @@ class ArchiveFolder(Base):
             ha.archive_folder(t, self.nas, self.recycler)
         self.assertFalse(self.nas.exists() and any(self.nas.iterdir()))
 
+    def test_receipt_and_caller_extensions_cannot_remove_save_protection(self):
+        t = self.task()
+        for name, extensions in (("kept.ESS", []), ("kept.SkSe", [".custom"]),
+                                 ("kept.SAV", [".sav"])):
+            with self.subTest(name=name):
+                archive = self.d / "old.zip"
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr("ordinary.txt", b"would be extracted before the save")
+                    z.writestr(name, b"synthetic")
+                receipt = json.dumps({"zip": str(archive), "save_exts": extensions})
+                stub = t / ha.STUB
+                stub.write_text(f"<!-- {receipt} -->", encoding="utf-8")
+                with self.assertRaisesRegex(ha.ArchiveError, "protected save"):
+                    ha.restore_archive(stub, (".other",))
+                self.assertFalse((t / "ordinary.txt").exists())
+                self.assertFalse((t / name).exists())
+
+    def test_restore_refuses_names_rewritten_by_windows(self):
+        t = self.task()
+        for name in ("kept.ESS.", "kept.SKSE ", "subfolder /notes.txt", "file?.txt"):
+            with self.subTest(name=name):
+                archive = self.d / "old.zip"
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr("ordinary.txt", b"ordinary")
+                    z.writestr(name, b"synthetic")
+                receipt = json.dumps({"zip": str(archive), "save_exts": []})
+                stub = t / ha.STUB
+                stub.write_text(f"<!-- {receipt} -->", encoding="utf-8")
+                before = tree_hash(t)
+                with patch.object(ha, "os", SimpleNamespace(name="nt")):
+                    with self.assertRaisesRegex(ha.ArchiveError, "archive member name changes during Windows extraction"):
+                        ha.restore_archive(stub)
+                self.assertEqual(before, tree_hash(t))
+
+    def test_a_save_copy_with_another_suffix_is_a_save(self):
+        """A save copy such as `Save3.ess.bak` or `failed-checkpoint.ess.tmp` may be the only one left (release review
+        2026-11-29: one sits in this install's agent output)."""
+        # No subTest: the mutation gate reads this test's junit report, which counts each subTest as a test.
+        for name in ("Save3.ess.bak", "failed-checkpoint.ess.tmp", "Save3.SKSE.old", "save_001.xml.gz.bak"):
+            self.assertTrue(ha.is_save(self.d / "out" / "task" / name), name)
+        for name in ("notes.essay.txt", "process.txt", "skse.log"):
+            self.assertFalse(ha.is_save(self.d / "out" / "task" / name), name)
+        t = self.task()
+        touch(t / "deep" / "failed-checkpoint.ess.tmp", b"a save")
+        with self.assertRaisesRegex(ha.ArchiveError, "saves are never archived"):
+            ha.archive_folder(t, self.nas, self.recycler)
+        self.assertEqual(b"a save", (t / "deep" / "failed-checkpoint.ess.tmp").read_bytes())
+
+    def test_archiving_refuses_a_name_windows_would_change(self):
+        """Refused when archiving, not only at restore: an archive holding such a name could never come back."""
+        t = self.task()
+        bad = str(t / "trailing.")
+        with open("\\\\?\\" + bad if os.name == "nt" else bad, "wb") as out:   # Win32 cannot name it any other way
+            out.write(b"x")
+        calls = []
+        # Off Windows the name is legal and only the new check refuses it; on Windows the source cannot even be read.
+        with self.assertRaisesRegex(ha.ArchiveError, "unreadable" if os.name == "nt" else "Windows would change"):
+            ha.archive_folder(t, self.nas, lambda ps: calls.extend(ps) or {})
+        self.assertFalse(self.nas.exists())
+        self.assertEqual([], calls)
+        if os.name == "nt":
+            os.remove("\\\\?\\" + bad)                     # this test's own file, which the scratch cleanup cannot name
+        with patch.object(ha, "_walk", lambda src, save_exts=(): iter([(str(t), [], ["ordinary.txt", "trailing."])])):
+            with self.assertRaisesRegex(ha.ArchiveError, "Windows would change"):   # the check itself, on every OS
+                ha._members(t)
+        self.assertTrue(ha.windows_rewrites("trailing.") and ha.windows_rewrites("a ") and ha.windows_rewrites("q?"))
+        self.assertFalse(ha.windows_rewrites("ordinary.txt"))
+
+    def test_a_changed_kept_file_does_not_block_the_restore(self):
+        """A README or log kept beside the stub may change after archiving; the rest still comes back, and the archived
+        copy of that file lands beside it, never over it."""
+        t = self.task()
+        ha.archive_folder(t, self.nas, self.recycler)
+        self.assertTrue((t / "README.md").exists())                 # kept local by KEEP_PATTERNS
+        touch(t / "README.md", b"# notes, edited after archiving")
+        ha.restore_archive(t / ha.STUB)
+        self.assertEqual(b"# notes, edited after archiving", (t / "README.md").read_bytes())
+        self.assertEqual(b"# notes", (t / "README.md.from-archive").read_bytes())
+        self.assertTrue((t / "build" / "big.bin").exists())
+
     def test_worktree_git_file_is_refused_by_archive_helper(self):
         t = self.task()
         touch(t / '.git', b'gitdir: elsewhere')
         with self.assertRaises(ha.ArchiveError):
             ha.archive_folder(t, self.nas, self.recycler)
         self.assertFalse(self.nas.exists())
+
+    def test_restore_sidecar_clash_is_refused_before_any_write(self):
+        t = self.task()
+        touch(t / "README.md", b"edited since archiving")
+        archive = self.d / "old.zip"
+        stub = t / ha.STUB
+        receipt = json.dumps({"zip": str(archive), "kept_local": ["README.md"]})
+        stub.write_text(f"<!-- {receipt} -->", encoding="utf-8")
+        before = tree_hash(t)
+        for member in ("README.md.from-archive", "README.md.from-archive/child.txt"):
+            with self.subTest(member=member):
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr("extra.txt", b"another archived file")
+                    z.writestr("README.md", b"the archived readme")
+                    z.writestr(member, b"an unrelated archived file")
+                with self.assertRaisesRegex(ha.ArchiveError, "sidecar clashes"):
+                    ha.restore_archive(stub)
+                self.assertEqual(before, tree_hash(t))
 
     def test_ownership_receipt_is_refused_by_archive_helper(self):
         t = self.task()
@@ -201,7 +300,7 @@ class ArchiveFolder(Base):
         t = self.task()
         rec = ha.archive_folder(t, self.nas, lambda ps: {str(p): "in use" for p in ps})
         self.assertTrue(rec["recycle_failed"])
-        self.assertIn("Still here", (t / ha.STUB).read_text(encoding="utf-8"))
+        self.assertIn("Recycle incomplete", (t / ha.STUB).read_text(encoding="utf-8"))
 
 
 class DoneTest(Base):
@@ -235,6 +334,47 @@ class DoneTest(Base):
             "- **Souls (date):** holding `souls-run`, restore before play.\n\nA plain line holds `plain-run`.\n\n"
             "## Next section\n- `not-live`\n", encoding="utf-8")
         self.assertEqual({"souls-run", "plain-run"}, h.live_state_tokens(self.cfg))
+
+    def _live(self, line):
+        (self.d / "CLAUDE.md").write_text("## Live state\n\n" + line + "\n\n## Next\n", encoding="utf-8")
+        return h.live_state_tokens(self.cfg)
+
+    def test_a_task_named_inside_a_command_in_the_live_state_block_is_held(self):
+        """A Live-state line often names its task only inside the undo command; that still holds the task."""
+        held = self.task("gateway-run")
+        toks = self._live("- **Trial:** Undo: `python -B out/gateway-run/fateless-f0/rotation4.py revert` "
+                          "(game closed).")
+        self.assertIn("Live state", self.done(held, tokens=toks))
+
+    def test_an_absolute_task_path_inside_a_command_holds_it(self):
+        held = self.task("abs-run")
+        toks = self._live("- **Trial:** `python tools/x.py --from \"" + held.as_posix() + "\" --flag`")
+        self.assertIn("Live state", self.done(held, tokens=toks))
+
+    def test_a_relative_path_starting_with_the_task_holds_it(self):
+        held = self.task("rel-run")
+        toks = self._live("- **Trial:** revert with `python x.py rel-run/notes.md --apply`")
+        self.assertIn("Live state", self.done(held, tokens=toks))
+
+    def test_an_absolute_path_under_the_task_holds_it(self):
+        held = self.task("deep-run")
+        toks = self._live("- **Trial:** `python x.py " + held.as_posix() + "/evidence/run.json`")
+        self.assertIn("Live state", self.done(held, tokens=toks))
+
+    def test_a_command_naming_other_paths_holds_no_unrelated_task(self):
+        other = self.task("other-run")
+        toks = self._live("- **Trial:** `python tools/x.py out/gateway-run/a.json --apply` and `"
+                          + self.cfg["agent_output"][0].replace("\\", "/") + "`")
+        self.assertNotIn("Live state", self.done(other, tokens=toks))
+
+    def test_a_quoted_path_with_spaces_holds_no_unrelated_task(self):
+        """Release review: `"C:/My Games/The Install/.../x.py"` splits at its spaces; a fragment such as `games/the` is
+        part of every task path under the install, and held every task."""
+        other = self.task("other-run")
+        above = str(Path(self.cfg["agent_output"][0]).parent).replace("\\", "/")
+        toks = self._live('- **Trial:** undo `python -B "' + above + ' copy/elsewhere/undo.py" revert`')
+        self.assertTrue(any(above.lower() == t for t in toks), toks)       # the fragment is there ...
+        self.assertNotIn("Live state", self.done(other, tokens=toks))     # ... and holds nothing by substring
 
     def test_rb_cwd_blocks(self):
         t = self.task()
@@ -278,6 +418,26 @@ class DoneTest(Base):
 
 
 class Selection(DoneTest):
+    @unittest.skipUnless(os.name == "nt", "the other-volume fallback needs Windows fixed-volume discovery")
+    def test_read_tracking_probes_the_task_volume_when_system_temp_is_elsewhere(self):
+        system_temp = self.d / "system-temp"
+        task = self.d / "task-volume"
+        system_temp.mkdir()
+        task.mkdir()
+        real_stat = Path.stat
+
+        def stat_on_other_volume(path, *args, **kwargs):
+            record = real_stat(path, *args, **kwargs)
+            return SimpleNamespace(st_dev=record.st_dev + 1) if path == system_temp else record
+
+        with patch.object(Path, "stat", stat_on_other_volume), \
+             patch.object(ha.tempfile, "gettempdir", return_value=str(system_temp)), \
+             patch.object(ha.tempfile, "TemporaryDirectory", wraps=tempfile.TemporaryDirectory) as probe:
+            ha.reads_recorded(task, {})
+        # A dot name: a probe a failed cleanup leaves behind must not look like a task folder (4.4.0 review N4).
+        probe.assert_called_once_with(dir=task, prefix=".housekeep-read-probe-")
+        self.assertEqual(list(task.iterdir()), [])
+
     reads = True          # the probe's answer, pinned: CI runners may not record last-access times
 
     def plan_paths(self):
@@ -321,17 +481,20 @@ class Selection(DoneTest):
         self.assertEqual([], self.plan_paths()[0])
 
     def test_housekeep_hashing_does_not_count_as_a_read(self):
-        # Asserted on the restore call itself: a filesystem that does not record reads (CI runners) would let a
-        # missing restore pass unseen if we only compared access times.
+        # Asserted on the open itself: a filesystem that does not record reads (CI runners) would let an ordinary open
+        # pass unseen if we only compared access times. Nothing may be written to undo a read: `report` says it
+        # changes nothing. (The shared helper reads through open_unrecorded since 4.3.1; the X4 toolkit's twin test.)
         f = self.d / "x.bin"
         touch(f, mtime=time.time() - 30 * DAY)
-        st = os.stat(f)
-        calls = []
-        real = os.utime
-        with patch.object(h.os, "utime", lambda *a, **k: (calls.append((a, k)), real(*a, **k))[1]):
-            h.blake(f)
-        self.assertIn(((f,), {"ns": (st.st_atime_ns, st.st_mtime_ns)}), calls)
-        self.assertEqual(st.st_atime_ns, os.stat(f).st_atime_ns)
+        opened = []
+        real = ha.open_unrecorded
+        h._archive_module().open_unrecorded = lambda p: (opened.append(p), real(p))[1]
+        try:
+            with patch.object(h.os, "utime", side_effect=AssertionError("a read time was written back")):
+                h.blake(f)
+        finally:
+            h._archive_module().open_unrecorded = real
+        self.assertEqual(opened, [f])
 
     def test_nothing_below_min_idle_even_over_budget(self):
         # A root configured with a shorter age than min_idle_days must still wait min_idle_days.

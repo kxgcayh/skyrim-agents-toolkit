@@ -1,5 +1,7 @@
 # skyrim-workspace
 
+This fork has no self-updater. It incorporates upstream changes through Git merges.
+
 Working area next to the toolkit, created by the toolkit's `setup.sh`. Staging for third-party mods and tools you hand
 to an agent, and for the things you build. Not a git repo; each item under `mods/` or `tools/` may be its own repo.
 Every new file an agent creates lands here, never in the toolkit. Agents: read `AGENTS.md` first.

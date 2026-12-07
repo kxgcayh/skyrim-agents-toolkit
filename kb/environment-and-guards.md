@@ -75,7 +75,7 @@ before your first live session — several of these cost a force-killed game to 
   stuck (server fine), **400** = bad argument type (since 1.11.0; it used to be a 500), **connection
   refused** = game closed. Collapsing these into "it failed" sends you debugging the wrong layer.
 
-### ⚠ `game save` can deadlock the game (observed on v1.8.2)
+### `game save` can deadlock the game (observed on v1.8.2)
 - Driving `game {action:"save"}` mid-session hung the game's main thread: a 0-byte `<name>.ess.tmp`
   that never finalized, `inspect` timing out, frame counter stopped. Recovery was a force-kill of the
   game process. `ping` kept answering the whole time.
@@ -90,7 +90,11 @@ before your first live session — several of these cost a force-killed game to 
   `inspect` — a tool call is dispatched onto the very main thread the deadlock freezes, so it 504s
   and tells you nothing, while `health` keeps answering and shows `pendingTasks` piling up.
 
-### Paused-game semantics (in a menu)
+### Paused-game semantics (SE/AE guidance)
+
+The fork carries these observations without a recorded runtime or DevBench version. Treat them as SE/AE
+guidance and verify the operation on your build. The VR measurements below used a known DevBench version.
+
 - **READ tools work while paused** — `inspect state/vm/scene/player/effects/refs` are fine, which
   makes pause useful for a leisurely inspection.
 - **WRITE/act tools do NOT process while paused.** `console exec` only *queues* (commands run on the
@@ -103,6 +107,33 @@ before your first live session — several of these cost a force-killed game to 
   normally while nothing in the world moved. Before taking a baseline or timing anything, check for an open
   menu or message box, deal with it deliberately (read its buttons before choosing one), and confirm with
   `GET /api/health` that `frame` advances. A successful call proves the call ran, not that the game is running.
+
+### DevBench with menus open (VR, DevBench 1.39.0)
+
+Upstream measured this on Skyrim VR with DevBench 1.39.0. Direct REST
+inspection, console commands, and some native Papyrus calls worked with the Journal, quick menu,
+or inventory open. `blockedBy` reports open menus. Judge completion by the operation's response
+and by reading its effect in-game. Another bridge may enforce its own pause constraints.
+
+- Check `GET /api/health` twice, then `POST /api/tool/inspect` with `{"kind":"state"}`. At the
+  configured loopback port (VR defaults to 8921), confirm the expected process, a loaded save, and a
+  responsive game thread with a stable lifecycle. `Utility.IsInMenuMode` distinguishes simulation
+  pause from an overlay such as the in-world activation prompt. Handle a load, save, or hung
+  thread before making a live change.
+- Find nearby actors with `POST /api/tool/inspect` and
+  `{"kind":"refs","formType":"ACHR","radius":8000}`. Resolve the exact live reference. For console
+  actions use `POST /api/tool/console` with `action: "exec"` and `capture: true`. Send
+  `prid <ref>` and the action as separate, consecutive calls. The dotted `<ref>.<command>`
+  syntax did not resolve on the tested route. Use `sqv <quest>` to read quest variables.
+- For a requested kill and disable, issue `kill` and confirm `Actor.IsDead` before disabling the
+  same reference. Verify `ObjectReference.IsDisabled` after disable or enable. Read these values
+  with `POST /api/tool/papyrus` using `action: "call"`, `args: []`, and the exact
+  `self: {"form":"0x<ref>"}`. For `moveto player`, re-read the actor's cell and position.
+  A console kill succeeded in a paused case where a Papyrus `Actor.Kill` call returned without
+  changing health. Read the target again before retrying an uncertain result.
+- For other operations, check the exact supported route and whether its result needs simulation
+  time. Papyrus `OnUpdate` timers, AI movement, and follow-on package behavior may wait until
+  gameplay resumes. The shader and modal checks above also apply to the paused VR case.
 
 ### Don't wreck the live session you're testing in
 - **Heavy/global console commands can CTD a big load order.** A full `smp reset` reliably crashed a
@@ -366,7 +397,7 @@ Two conclusions. **The `INPUT=$(cat)` stdin read is ~3% of the cost** — boundi
 the normal path. And **fork reduction cannot be justified against a 60s budget**: the whole of
 `protect-bash` is 375 ms.
 
-⚠ **The observed timeouts do not live on this distribution.** Successful runs cap at ~8.2 s across
+**The observed timeouts do not live on this distribution.** Successful runs cap at ~8.2 s across
 250 transcripts while every timeout is ≥10 s, with nothing in between. Either the process is not
 starting at all (see [claude-code#77078](https://github.com/anthropics/claude-code/issues/77078) —
 hook processes left suspended, `UserProcessorTime = 00:00:00`, OPEN with no known root cause), or
@@ -400,7 +431,7 @@ So the check passes for the wrong reason. Two claims in the file are false as wr
 - the header: *"the hook floor and the gate list are read from the working tree"* —
   `$ROOT/../` is the temp directory, not the working tree.
 
-⚠ **It is invisible because the fallback is currently CORRECT.** `release.yml` asserts `-ge 5`
+**It is invisible because the fallback is currently CORRECT.** `release.yml` asserts `-ge 5`
 and the fallback says 5, so the assertion agrees with reality today and will keep agreeing until
 someone adds a sixth hook — at which point the tool reports a stale floor with a comment
 insisting it cannot be stale. That is the exact defect this line was written to repair: a

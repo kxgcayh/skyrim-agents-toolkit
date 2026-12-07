@@ -12,6 +12,8 @@ A modding workspace with engine knowledge, coding-agent instructions, safety hoo
 
 Optional modding tools are installed separately. The toolkit configures paths and hooks through `setup.sh`; check the canary after real agent calls to confirm that the hooks ran.
 
+[What's here](docs/whats-here.md) adds a live diagnostic CLI and an optional ToolkitProbe extension for pointing, nearby geometry, textures and recurring effects. Its optional native inventory snapshots and existing-tool SkyLink equipment/enchantment workflow help investigate recurring body effects while keeping candidate matches separate from caller attribution. Live-tested on Skyrim VR (headless); SE and AE are experimental. See the feature guide for evidence and limits.
+
 [House Carl integration](docs/housecarl.md) adds reusable record queries, SkyPatcher/config diagnostics
 and ordinary plugin authoring through a shared CLI/MCP gateway. Wrye Bash order and mod deployment
 are configured separately. Existing-plugin edits use verified backups, isolated staging and independent
@@ -22,6 +24,7 @@ xEdit validation. The upstream server is an optional, separately installed depen
 | Claude Code | Generated instructions, skills and hooks |
 | Codex CLI on Windows | Generated instructions, skills and hooks; approval in `/hooks` required |
 | Other coding agents | Instructions and tools; [ADAPTING.md](ADAPTING.md) describes how to add hooks |
+| Google Antigravity | Instructions, skills and a guard adapter that passes the offline checks; not yet proven live ([docs/antigravity.md](docs/antigravity.md)) |
 
 The optional Windows file lock is off by default. Its limits and the hook coverage are described below. Earlier release announcements are in [CHANGELOG.md](CHANGELOG.md).
 
@@ -198,8 +201,15 @@ None of these are bundled; setup walks you through any you pick.
   do not depend on head or hand position can run unattended; `off` restores `openvr_api.dll` and `steamvr.vrsettings`
   byte-exact and verifies them; a file that changed after `on` is first copied, verified, into the run's
   `changed-after-on-<stamp>/` folder, and the state file is kept as `state-closed-<stamp>.json`.
+  When SkyrimNet is installed, `on` backs up its database and `off` restores it after game exit. A change made
+  after the test game was last seen requires `off --skyrimnet-db restore|keep`. A manual run has no process
+  sightings, so a database write more than two minutes after `on` requires that decision. The backup store retains one
+  copy of each database changed between runs.
+  With Devkit controls present, headless runs save them, disable mouse look, and restore the controls on exit. Launch
+  refuses unsafe or missing recorded controls before starting the runtime.
   `run --desktop background|current` owns a whole session and restores in `finally` when safe. Retained launcher
-  handles allow children to outlive short-lived launchers. A current-desktop Steam handoff is observed for readiness
+  handles allow children to outlive short-lived launchers. A missing helper is dropped from the process census
+  only after a native check proves that exact process exited. A live or unreadable helper still blocks startup. A current-desktop Steam handoff is observed for readiness
   without granting termination rights: close that SteamVR yourself before restoring. A simultaneous user launch cannot
   be distinguished. A failed ownership or placement proof keeps headless files and state; close unproved processes
   yourself, then use `stop`/`off`. An optional pose-emulating driver (the official SkyrimVR Devkit v2.0.1) is
@@ -238,7 +248,7 @@ You have two choices:
 To find your Skyrim folder:
 - Open **Steam** > **Library** > right-click **Skyrim Special Edition** (or **Skyrim VR**) > **Properties** > **Installed Files** > **Browse**.
 
-> ⚠ **On toolkit updates:** Files the toolkit ships are replaced (`CLAUDE.md`, `AGENTS.md`, `KNOWLEDGEBASE.md`, and hooks). Keep your own notes in `KNOWLEDGEBASE.local.md`, which is never shipped or overwritten.
+> **On toolkit updates:** Files the toolkit ships are replaced (`CLAUDE.md`, `AGENTS.md`, `KNOWLEDGEBASE.md`, and hooks). Keep your own notes in `KNOWLEDGEBASE.local.md`, which is never shipped or overwritten.
 
 ### Step 3: Open your agent and configure
 
@@ -273,7 +283,7 @@ A fresh git clone has unrendered hooks (`{{PYTHON_PATH}}`), so the guards refuse
 Copy this entire prompt and paste it into your coding agent (Claude Code, Codex, ...) (it's also saved as `SETUP_PROMPT.txt` in your Skyrim folder):
 
 ```
-I just installed the Skyrim modding toolkit into this folder. Read AGENTS.md (Claude Code reads CLAUDE.md, which says the same), then read the skill toolkit-setup (.agents/skills/toolkit-setup/SKILL.md; Claude Code: .claude/skills/toolkit-setup/SKILL.md) and follow it: it inventories Python, Git and Node by launching them, then you run "bash setup.sh". Host-software installs: NOT AUTHORIZED. That means: do not install, upgrade, repair or remove Python, Git, Node or any other system software (a JDK, .NET, Blender) on my computer; if something is missing or broken, tell me the exact manual steps and wait for me. (To authorize installing Python, Git or Node I will change that sentence myself, to this form: Host-software installs: AUTHORIZED python=<winget id>==<exact version>. The only winget ids it can name are Python.Python.3.<minor> (3.10 or newer) for python, Git.Git for git, and OpenJS.NodeJS or OpenJS.NodeJS.LTS for node, each at the exact version I write, installed with --no-upgrade. That sentence never covers a JDK, .NET or Blender: for those, and for anything else, you only give me manual steps.) If you are an agent other than Claude Code or Codex, read ADAPTING.md after setup and tell me honestly which protection layers you can provide and which you cannot. After setup, ask me which optional modding tools I'd like (xeditlib, Champollion, Caprica, Spriggit, AutoMod CLI, PyFFI, PyNifly, Blender, NifSkope, ReSaver CLI, ReSaver Plus) and set up the ones I pick, only inside this folder (git clones or downloads into tools/), each at exactly the version docs/installing-tools.md names, checking every download's SHA-256 against its Pinned downloads table -- never a newer or older version, and stop and tell me if a hash does not match. AutoMod CLI adds NIF mesh editing, BSA archive tools, audio processing, and MCM menu generation -- it is a real tool you install by cloning https://github.com/kxgcayh/spookys-automod-toolkit (the toolkit's fork of Spooky's AutoMod) at tag v1.11.2-native.1 (commit 70da6dd, the version this toolkit tested) into tools/automod and then running bash tools/automod-cli.sh --rebuild, which checks out that commit, retargets it to the .NET 10 SDK and builds only the Cli project (never build it with a bare dotnet build; the first build needs internet), after which it runs via tools/automod-cli.sh. PyFFI + PyNifly add NIF geometry and animation/controller authoring; Blender (headless) + NifSkope add mesh repair and render-verification of meshes before in-game testing. ReSaver CLI adds headless .ess save parsing, cross-referencing, cleaning, and changeform-level diagnostics (ReSaver 6.0.643 from Nexus mod 5031 into tools/resaver-cli/, its ReSaver.jar and lib/ checked against Pinned downloads with bash tools/resaver-cli.sh verify; needs JDK 17+ (JDK 21 LTS recommended; a JDK is system software: never install it yourself, give me the manual steps)). ReSaver Plus is an optional second, native ReSaver backend for Windows: python tools/resaver-plus/build.py builds it here from the pinned upstream commit plus the shipped patches and installs it only if its seven tests pass; it needs Visual Studio 2022 Build Tools with Desktop development with C++ (system software: never install it yourself, give me the manual steps); the Java ReSaver CLI stays the default and I opt in with RESAVER_BACKEND=native. Separately, TELL me about DevBench but do NOT install it: it is an optional dev-only SKSE plugin (Nexus mod 181326 by alandtse, no gameplay change and no save data) that runs a localhost server inside the running game, letting you inspect live state, run console commands and read their output, and call Papyrus functions -- so you can test your own fixes while I keep playing, instead of asking me to launch, trigger, and report back. Unlike everything else in that list it is a mod, not a dev tool, so if I want it I install it through my own mod manager like any other SKSE plugin -- never copy files into Data/ yourself. The wrapper tools/devbench-cli.sh is already bundled and works as soon as it's installed. The bundled cosave-info tool (tools/cosave-cli.sh, Python 3, no download) gives a read-only structural survey of an SKSE .skse co-save. Be sure to tailor the environment specifically to my Skyrim version and install (may or may not be VR). Also ask me whether I want to enable the optional Nexus API integration (mod update-detection / version & changelog checks); if yes, explain how to get a free Personal API Key and save it to tools/.nexus_api_key (which is gitignored). Explain everything in plain English and ask me any questions you may need to.
+I just installed the Skyrim modding toolkit into this folder. Read AGENTS.md (Claude Code reads CLAUDE.md, which says the same), then read the skill toolkit-setup (.agents/skills/toolkit-setup/SKILL.md; Claude Code: .claude/skills/toolkit-setup/SKILL.md) and follow it: it inventories Python, Git and Node by launching them, then you run "bash setup.sh". Host-software installs: NOT AUTHORIZED. That means: do not install, upgrade, repair or remove Python, Git, Node or any other system software (a JDK, .NET, Blender) on my computer; if something is missing or broken, tell me the exact manual steps and wait for me. (To authorize installing Python, Git or Node I will change that sentence myself, to this form: Host-software installs: AUTHORIZED python=<winget id>==<exact version>. The only winget ids it can name are Python.Python.3.<minor> (3.10 or newer) for python, Git.Git for git, and OpenJS.NodeJS or OpenJS.NodeJS.LTS for node, each at the exact version I write, installed with --no-upgrade. That sentence never covers a JDK, .NET or Blender: for those, and for anything else, you only give me manual steps.) If you are an agent other than Claude Code or Codex, read ADAPTING.md after setup and tell me honestly which protection layers you can provide and which you cannot. After setup, ask me which optional modding tools I'd like (xeditlib, Champollion, Caprica, Spriggit, AutoMod CLI, PyFFI, PyNifly, Blender, NifSkope, ReSaver CLI, ReSaver Plus) and set up the ones I pick, only inside this folder (git clones or downloads into tools/), each at exactly the version docs/installing-tools.md names, checking every download's SHA-256 against its Pinned downloads table -- never a newer or older version, and stop and tell me if a hash does not match. AutoMod CLI adds NIF mesh editing, BSA archive tools, audio processing, and MCM menu generation -- it is a real tool you install by cloning https://github.com/kxgcayh/spookys-automod-toolkit (the toolkit's fork of Spooky's AutoMod) at tag v1.11.2-native.1 (commit 70da6dd, the version this toolkit tested) into tools/automod and then running bash tools/automod-cli.sh --rebuild, which checks out that commit, retargets it to the .NET 10 SDK and builds only the Cli project (never build it with a bare dotnet build; the first build needs internet), after which it runs via tools/automod-cli.sh. PyFFI + PyNifly add NIF geometry and animation/controller authoring; Blender (headless) + NifSkope add mesh repair and render-verification of meshes before in-game testing. ReSaver CLI adds headless .ess save parsing, cross-referencing, cleaning, and changeform-level diagnostics (ReSaver 6.0.643 from Nexus mod 5031 into tools/resaver-cli/, its ReSaver.jar and lib/ checked against Pinned downloads with bash tools/resaver-cli.sh verify; needs JDK 17+ (JDK 21 LTS recommended; a JDK is system software: never install it yourself, give me the manual steps)). ReSaver Plus is an optional second, native ReSaver backend for Windows: python tools/resaver-plus/build.py builds it here from the pinned upstream commit plus the shipped patches and installs it only if its seven tests pass; it needs Visual Studio 2022 Build Tools with Desktop development with C++ (system software: never install it yourself, give me the manual steps); the Java ReSaver CLI stays the default and I opt in with RESAVER_BACKEND=native. Separately, TELL me about DevBench but do NOT install it: it is an optional dev-only SKSE plugin (Nexus mod 181326 by alandtse, no gameplay change and no save data) that runs a localhost server inside the running game, letting you inspect live state, run console commands and read their output, and call Papyrus functions -- so you can test your own fixes while I keep playing, instead of asking me to launch, trigger, and report back. Unlike everything else in that list it is a mod, not a dev tool, so if I want it I install it through my own mod manager like any other SKSE plugin -- never copy files into Data/ yourself. The wrapper tools/devbench-cli.sh is already bundled and works as soon as it's installed. The bundled cosave-info tool (tools/cosave-cli.sh, Python 3, no download) gives a read-only structural survey of an SKSE .skse co-save. Be sure to tailor the environment specifically to my Skyrim version and install (may or may not be VR). Also ask me whether I want to enable the optional Nexus API integration (mod update-detection / version & changelog checks); if yes, explain how to get a free Personal API Key and save it to tools/.nexus_api_key (which is gitignored). Explain everything in plain English and ask me any questions you may need to. Then tell me, again without installing anything, about the other optional in-game companions the toolkit-setup skill lists for my Skyrim runtime (House Carl, SkyLink, ToolkitProbe, and on SE/AE What Am I Looking At): what each one adds for you, and let me choose.
 ```
 
 Your agent handles the rest. It checks which of Python, Git and Node actually start, configures paths, sets up the
@@ -725,23 +735,13 @@ A: Only for the optional headless render-verification loop. The core NIF authori
 A: The safety hooks run on Python 3 and refuse everything when they cannot start it (that is deliberate: a guard that cannot run must not allow). Install Python 3 (for you to run: `winget install --id Python.Python.3.12 --exact --version 3.12.10 --no-upgrade`: inside the tested 3.10-3.13 range and the Python the optional tools were verified on; winget checks the installer's hash), then run `bash setup.sh` again so it records the interpreter's path in the hooks. `jq` is no longer needed by the hooks; it is optional and only prettifies `tools/devbench-cli.sh` and `tools/nexus.sh` output.
 
 **Q: How do I update the toolkit?**
-A: (1) Unpack the new zip into a separate folder. The zip holds one versioned folder,
-`skyrim-ai-assistant-toolkit-<version>/`: that inner folder is `<new folder>` below, the one with `setup.sh` and
-`tools/` directly inside it. (2) From your Skyrim folder, run `bash "<new folder>/tools/pre-update-snapshot.sh" .` to
-keep a copy of what the update replaces. (3) Copy the new folder's contents over your Skyrim folder; shipped files are
-replaced. (4) Run `bash setup.sh --agent auto` (or `claude`, `codex`, `all`); on a 3.x install it runs
-`tools/migrate-3x.py`, which carries your own edits to CLAUDE.md, the hook settings and KNOWLEDGEBASE.md forward and
-deletes nothing. (5) Complete the hook review (Codex: `/hooks`) and check `bash tools/hook-canary.sh` after real tool
-calls. If you wrote your own pre-tool hook handlers or a personal save policy, use the reviewed upgrade in
-[docs/upgrading-native-hooks.md](docs/upgrading-native-hooks.md) instead of step 3.
+A: Merge the upstream Git changes into this fork. Back up local instructions and hook settings first with
+`bash tools/pre-update-snapshot.sh .`. Merge any local hook changes by hand, run `bash setup.sh --agent auto`
+again with the same game and workspace options, and complete the hook review. In Codex, review `/hooks`.
+Check `bash tools/hook-canary.sh` after real tool calls.
 
-**Extracting directly over an installation replaces shipped files, including customized instructions and hook
-settings.** Step 2's snapshot and setup's migration keep a copy of each; the reviewed upgrader instead preserves
-collisions for explicit choices. Your own notes belong in **`KNOWLEDGEBASE.local.md`**, which the toolkit never ships
-and the release build refuses to contain; the agent reads both knowledge files and writes only to the local one. Its
-`## My preferences` section holds your standing instructions. Existing session hooks and the OpenCode system transform
-reinject that section through the same bounded parser. Local notes, path configuration and permanent recovery stores
-remain separate from shipped defaults.
+Keep personal notes and preferences in `KNOWLEDGEBASE.local.md`. It stays outside the shipped files. Existing
+session hooks and the OpenCode system transform read its `## My preferences` section.
 
 Since v3.9 a SessionStart hook also copies `KNOWLEDGEBASE.md`, `KNOWLEDGEBASE.local.md`, `CLAUDE.md` and `AGENTS.md`
 into `.claude/backups/kb/` whenever they change, and says so loudly at the start of the next session if one of them
@@ -788,7 +788,7 @@ generated file. `--check` also enforces the **instruction budget**: the installe
 (header + `agent/instructions/core.md` + an addendum, plus room for `setup.sh`'s path expansion) must
 stay at or under 32,768 bytes, because Codex silently truncates past that. Check it with
 `python scripts/gen_agent_trees.py --budget`; when over, move bulk into a skill or `docs/`. The core
-and the `devbench`, `mod-release-review`, `mod-update-check`, `toolkit-setup`, `triage-and-conflicts` and `xelib` skills must also stay **agent-neutral**
+and the `devbench`, `mod-release-review`, `mod-update-check`, `skyrim-whats-here`, `toolkit-setup`, `triage-and-conflicts` and `xelib` skills must also stay **agent-neutral**
 (no Claude-only tool names, variables, slash commands or config paths; Claude specifics go in
 `agent/instructions/claude.md`), enforced by `tests/test_instruction_neutrality.py`.
 
@@ -825,9 +825,12 @@ caught two of its own guards asserting nothing.
 
 ## License
 
-MIT -- see [LICENSE](LICENSE). One exception: `tools/libloot/` carries libloot, the LOOT Team's library, as compiled
-wheels plus its complete source, under its own GPL-3.0-or-later license (`tools/libloot/NOTICE.md`, `tools/libloot/COPYING`).
-Only `tools/loot_advisor.py` uses it.
+MIT -- see [LICENSE](LICENSE). Two exceptions:
+- `tools/libloot/` carries libloot, the LOOT Team's library, as compiled wheels plus its complete source, under its own
+  GPL-3.0-or-later license (`tools/libloot/NOTICE.md`, `tools/libloot/COPYING`). Only `tools/loot_advisor.py` uses it.
+- `tools/housecarl_integration/validator/` is the House Carl reader, built against House Carl's GPL-3.0-only
+  libraries, so its source and DLL are GPL-3.0-only (`NOTICE.md`, `COPYING` there). Only the optional House Carl
+  gateway uses it.
 
 ## Credits
 

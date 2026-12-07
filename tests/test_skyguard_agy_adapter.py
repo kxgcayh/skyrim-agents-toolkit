@@ -190,3 +190,30 @@ def test_a_missing_or_untrusted_cwd_falls_back_to_the_first_workspace_folder(mon
 def test_without_either_the_toolkit_root_is_used(monkeypatch, capsys):
     mod = _agy_module()
     assert _request_cwd(monkeypatch, capsys, _call()) == str(mod.ROOT)
+
+
+@pytest.mark.parametrize(("tool", "args", "expected"), [
+    ("write_to_file", {"TargetFile": "Data/Canary.esp", "Overwrite": True}, "deny"),
+    ("replace_file_content", {"TargetFile": "Data/Canary.esp"}, "deny"),
+    ("multi_replace_file_content", {"TargetFile": "Data/Canary.esp"}, "deny"),
+    ("write_to_file", {"TargetFile": "notes.txt", "Overwrite": False}, "allow"),
+    ("run_command", {"CommandLine": 'echo x > "Data/Canary.esp"'}, "deny"),
+    ("manage_task", {"Action": "send_input", "Input": 'echo x > "Data/Canary.esp"'}, "deny"),
+    ("manage_task", {"Action": "list"}, "allow"),
+    ("run_command", {"CommandLine": "git status"}, "allow"),
+])
+def test_agy_offline_hook_verdicts(game_dir, tool, args, expected):
+    payload = {"toolCall": {"name": tool, "args": {**args, "Cwd": str(game_dir)}},
+               "workspacePaths": [str(game_dir.parent)], "conversationId": "fixture"}
+    proc = subprocess.run([sys.executable, "-B", str(game_dir / ".agents/hooks/agy-guard.py")],
+                          input=json.dumps(payload).encode(), capture_output=True, check=True, timeout=15)
+    assert json.loads(proc.stdout)["decision"] == expected
+    assert not (game_dir / "Data/Canary.esp").exists()
+
+
+@pytest.mark.parametrize("raw", [b"", b"not json {", b"[]", b'{"toolCall":{"name":"write_to_file"}}'])
+def test_agy_emits_a_deny_receipt_for_bad_payloads(raw):
+    proc = subprocess.run([sys.executable, "-B", str(AGY_GUARD)], input=raw,
+                          capture_output=True, check=True, timeout=10)
+    receipt = json.loads(proc.stdout)
+    assert receipt["decision"] == "deny" and "GUARD INERT" in receipt["reason"]

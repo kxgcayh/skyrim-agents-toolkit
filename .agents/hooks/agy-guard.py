@@ -28,6 +28,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -40,15 +41,8 @@ RUNPY = str(ROOT / "tools" / "skyguard" / "run.py")
 PROJECT = str(ROOT)
 PYTHON = sys.executable  # the Python that launched us — always works
 
-# AGY tool names -> skyguard kinds
-# run_command   -> shell (bash on mac)
-# write_file    -> write
-# edit_file     -> write
-# call_mcp_tool -> mcp
-# everything else -> other (not guarded, allowed)
-
 _SHELL_TOOLS = {"run_command"}
-_WRITE_TOOLS = {"write_file", "edit_file"}
+_WRITE_TOOLS = {"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"}
 _MCP_TOOLS   = {"call_mcp_tool"}
 
 
@@ -68,6 +62,10 @@ def _cwd(payload: dict) -> str:
     cwd = payload.get("cwd")
     if isinstance(cwd, str) and os.path.isabs(cwd):
         return cwd
+    args = payload.get("toolCall", {}).get("args") or {}
+    cwd = args.get("Cwd")
+    if isinstance(cwd, str) and os.path.isabs(cwd):
+        return cwd
     workspace_paths = payload.get("workspacePaths") or []
     first = workspace_paths[0] if isinstance(workspace_paths, list) and workspace_paths else None
     return first if isinstance(first, str) and first else str(ROOT)
@@ -75,24 +73,33 @@ def _cwd(payload: dict) -> str:
 
 def _make_request(tool_name: str, args: dict, cwd: str) -> dict | None:
     """Build the neutral-adapter request dict. Returns None for 'other' (always allow)."""
-    if tool_name in _SHELL_TOOLS:
-        cmd = args.get("CommandLine", "")
+    if tool_name == "manage_task" and args.get("Action") != "send_input":
+        return None
+    if tool_name in _SHELL_TOOLS or tool_name == "manage_task":
+        field = "Input" if tool_name == "manage_task" else "CommandLine"
+        cmd = args.get(field)
+        if not isinstance(cmd, str) or not cmd.strip():
+            raise ValueError("missing command for " + tool_name)
         return {
             "v": 1, "agent": "agy", "event": "pre_tool",
-            "kind": "shell", "shell": "bash",
+            "kind": "shell", "shell": None if os.name == "nt" else "bash",
             "command": cmd,
             "paths": [], "ops": [],
             "tool_name": tool_name, "cwd": cwd,
         }
 
     if tool_name in _WRITE_TOOLS:
-        path = args.get("Path", "")
+        field = "TargetFile" if tool_name in {"write_to_file", "replace_file_content", "multi_replace_file_content"} else "Path"
+        path = args.get(field)
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError("missing file target for " + tool_name)
+        operation = "add" if tool_name == "write_to_file" and args.get("Overwrite") is False else "edit"
         return {
             "v": 1, "agent": "agy", "event": "pre_tool",
             "kind": "write",
             "command": "",
-            "paths": [path] if path else [],
-            "ops": ["edit"] if path else [],
+            "paths": [path],
+            "ops": [operation],
             "tool_name": tool_name, "cwd": cwd,
         }
 
@@ -203,8 +210,56 @@ def _run_session_start(payload: dict) -> str:
     return stdout
 
 
+def _inert(reason: str) -> None:
+    print(json.dumps({"decision": "deny", "reason": "GUARD INERT: AGY hook " + reason}))
+
+
+def render_hooks(root: Path) -> None:
+    """Merge setup's owned hook registrations into the local Antigravity settings."""
+    config = root / ".agents/hooks.json"
+    if config.is_symlink():
+        raise ValueError("Antigravity hooks.json is a symbolic link")
+    try:
+        original = config.read_bytes()
+    except FileNotFoundError:
+        original = None
+    current = json.loads(original) if original is not None else {}
+    if not isinstance(current, dict):
+        raise ValueError("Antigravity hooks.json is not an object")
+    toolkit, python = root.as_posix(), Path(sys.executable).as_posix()
+    if any(c in toolkit + python for c in ('"', '\\', '$', chr(96), '\n', '\r')):
+        raise ValueError("the toolkit or Python path cannot be quoted safely in the hook command")
+
+    template = json.loads(config.with_suffix(".json.template").read_text(encoding="utf-8"))
+    for groups in template.values():
+        for event, rows in groups.items():
+            hooks = rows if event == "SessionStart" else (hook for row in rows for hook in row["hooks"])
+            for hook in hooks:
+                command = hook["command"].replace("{{TOOLKIT_ROOT}}", toolkit)
+                hook["command"] = f'"{python}" ' + command.removeprefix("python3 ")
+    current.pop("skyrim-toolkit-guard", None)  # Registration owned by the retired upstream adapter.
+    current.update(template)
+    rendered = (json.dumps(current, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    if rendered == original:
+        return
+    with tempfile.NamedTemporaryFile(dir=config.parent, prefix=".hooks-", delete=False) as stream:
+        candidate = Path(stream.name)
+        try:
+            stream.write(rendered)
+            stream.close()
+            os.replace(candidate, config)
+        finally:
+            candidate.unlink(missing_ok=True)
+
+
 def main() -> None:
-    payload = _read_stdin()
+    try:
+        payload = _read_stdin()
+        if not isinstance(payload, dict):
+            raise ValueError("payload is not an object")
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        _inert("invalid payload: " + str(exc))
+        return
 
     if not payload:
         # Empty payload: guard inert, deny to be safe
@@ -219,11 +274,18 @@ def main() -> None:
         print(json.dumps(out))
         return
 
-    tool_call = payload.get("toolCall", {})
-    tool_name = tool_call.get("name", "")
-    args = tool_call.get("args", {}) or {}
-
-    request = _make_request(tool_name, args, _cwd(payload))
+    try:
+        tool_call = payload["toolCall"]
+        tool_name = tool_call["name"]
+        args = tool_call.get("args", {})
+        if args is None:
+            args = {}
+        if not isinstance(tool_name, str) or not tool_name or not isinstance(args, dict):
+            raise ValueError("invalid tool call")
+        request = _make_request(tool_name, args, _cwd(payload))
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        _inert("invalid tool call: " + str(exc))
+        return
 
     if request is None:
         # "other" kind — not guarded, allow silently
@@ -236,4 +298,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--render"]:
+        try:
+            render_hooks(ROOT)
+        except (OSError, ValueError) as exc:
+            sys.exit("Antigravity hooks could not be rendered: " + str(exc))
+    else:
+        main()

@@ -72,6 +72,8 @@
 # <overwrite>/SKSE/Plugins/devbench/runtime.json; the wrapper finds it through SKYRIM_MO2_OVERWRITE in
 # skyrim-paths.env (override the env file with DEVBENCH_PATHS_ENV).
 # Host: 127.0.0.1 unless DEVBENCH_HOST is set (a game in a VM or bottle with its own network address).
+# On VR, blockedBy reports open menus. Some console and Papyrus operations work with
+# those menus open. Verify the specific effect in-game. See KNOWLEDGEBASE.md.
 
 set -u
 # Every command here pipes the HTTP helper into a formatter; without pipefail a dead server (-> 1)
@@ -639,8 +641,10 @@ case "$CMD" in
       fi
       echo "NOT ADVANCING (frame stuck at $f1, pendingTasks ${pend:-0}) -- paused (menu/console open)"
       echo "  or mid-load. This is NOT proof of a hang; the task queue is draining normally."
-      echo "  While paused, console 'exec' only QUEUES and Papyrus OnUpdate does not fire."
-      echo "  Read tools (inspect) still work paused; write/act tools do not."
+      echo "  Reads (inspect) work paused. SE/AE: console 'exec' may only QUEUE until gameplay resumes"
+      echo "  (kb/environment-and-guards.md). VR (DevBench 1.39): some console and Papyrus calls measured"
+      echo "  working with menus open. Verify the specific operation; Papyrus OnUpdate and other game-time"
+      echo "  effects need gameplay."
       exit 2 ;;
 
   wait)

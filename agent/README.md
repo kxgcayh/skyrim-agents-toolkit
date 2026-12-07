@@ -1,5 +1,7 @@
 # agent/ — the source of every agent-facing file
 
+This fork has no self-updater. It incorporates upstream changes through Git merges.
+
 Edit here, never in the generated copies. Then run `python scripts/gen_agent_trees.py`, and commit
 both the source and the regenerated files. CI runs `--check` and fails on any difference.
 
@@ -17,12 +19,12 @@ both the source and the regenerated files. CI runs `--check` and fails on any di
 | `targets/opencode/*` | `.opencode/*` |
 
 `targets/codex/FROZEN.sha256` is the freeze ledger for the two Codex hook definitions, not a product: nothing is
-generated from it. `hooks.json` is rendered ONLY by `tools/skyguard/codex_definitions.py render`; the generator
-copies the template and never edits it. `.codex/**` is pinned LF by a path rule in `.gitattributes` (the
+generated from it. Windows renders `hooks.json` with `tools/skyguard/codex_definitions.py`. macOS uses
+`tools/codex-posix-setup.py`. The generator copies the template unchanged. `.codex/**` is pinned LF by a path rule in `.gitattributes` (the
 generator writes LF and `*.ps1` is otherwise CRLF). `--target all` (the default; what `--check` and CI use) is
 the union of the targets and refuses two targets emitting one path; `--target claude|codex|opencode` renders one.
 
-Skills (`skills/<name>/SKILL.md`): `abi-and-calling-conventions`, `assembly-x86`, `binutils`, `clang`, `cmake`, `conan-vcpkg`, `core-dumps`, `create-mod`, `devbench`, `find-session`, `github-mod-fetch`, `inspect-esp`, `logging-registry`, `mod-release-review`, `mod-update-check`, `ninja`, `port-to-vr`, `reverse-engineering`, `skyrim-audio`, `skyrim-bsa`, `skyrim-context`, `skyrim-mcm`, `skyrim-nif`, `skyrim-save`, `skyrim-skse`, `toolkit-housecarl`, `toolkit-setup`, `triage-and-conflicts`, `xelib`.
+Skills (`skills/<name>/SKILL.md`): `abi-and-calling-conventions`, `assembly-x86`, `binutils`, `clang`, `cmake`, `conan-vcpkg`, `core-dumps`, `create-mod`, `devbench`, `find-session`, `github-mod-fetch`, `inspect-esp`, `logging-registry`, `mod-release-review`, `mod-update-check`, `ninja`, `port-to-vr`, `reverse-engineering`, `skyrim-audio`, `skyrim-bsa`, `skyrim-context`, `skyrim-mcm`, `skyrim-nif`, `skyrim-save`, `skyrim-skse`, `skyrim-whats-here`, `toolkit-housecarl`, `toolkit-setup`, `triage-and-conflicts`, `xelib`.
 `devbench`, `triage-and-conflicts` and `xelib` hold what used to be bulk in `core.md`; the core points at
 them from its *Where the rest lives* table.
 
@@ -37,7 +39,7 @@ leave a one-line rule plus a pointer behind. Never raise the constants to make i
 `ADAPTING.md` and the `toolkit-setup` skill. Keep that row agent-neutral.
 
 **Neutrality.** `core.md` is shared by every agent, and so are the `devbench`, `mod-release-review`,
-`mod-update-check`, `toolkit-setup`, `triage-and-conflicts` and `xelib` skills: no Claude-only tool names, variables, slash commands or config paths in them.
+`mod-update-check`, `skyrim-whats-here`, `toolkit-setup`, `triage-and-conflicts` and `xelib` skills: no Claude-only tool names, variables, slash commands or config paths in them.
 Agent-specific text goes in `instructions/<agent>.md` (`claude.md` into `CLAUDE.md` only, `codex.md` into
 `AGENTS.md` only). Every skill body is judged too, since Codex reads them all; the one sanctioned Claude-only
 spelling is ``the mod the user named (`$ARGUMENTS` in Claude Code)``. `tests/test_instruction_neutrality.py` is the list of banned constructs, each with a positive

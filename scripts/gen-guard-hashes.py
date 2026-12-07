@@ -11,7 +11,7 @@ At every session start tools/skyguard/session.py hashes the files this manifest 
 (`{n} guard files differ from release {ver} ...`), so an edit to the guards -- the user's, or an agent's that the
 S-SELF-GUARD rule let through -- is visible in the next session whatever route made it.
 
-WHICH FILES: every TRACKED file whose path is a guard file by self_rules.install_kind -- the same definition the rule
+WHICH FILES: every TRACKED file present in the worktree whose path is a guard file by self_rules.install_kind -- the same definition the rule
 uses, so the two can never disagree -- except the files setup.sh rewrites on every install (SETUP_WRITES), whose shipped
 hash would differ on every machine and turn the banner into noise.
 
@@ -31,7 +31,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 MANIFEST = "GUARD-FILES.sha256"
-SETUP_WRITES = frozenset((".codex/hooks.json",))     # setup.sh fills in the install root (setup.sh: CODEX_DEFS)
+SETUP_WRITES = frozenset((".codex/hooks.json", ".agents/hooks.json"))  # setup.sh fills in the install root
 _VERSION = re.compile(r"^#{1,3} .*?\bv?(\d+\.\d+\.\d+)\b", re.M)
 
 
@@ -50,7 +50,8 @@ def release(repo: Path = REPO) -> str:
 def guard_files(repo: Path = REPO):
     kind, guard = _install_kind()
     out = subprocess.run(["git", "-C", str(repo), "ls-files", "-z"], check=True, capture_output=True).stdout
-    names = [n for n in out.decode("utf-8").split("\0") if n]
+    deleted = subprocess.run(["git", "-C", str(repo), "ls-files", "-d", "-z"], check=True, capture_output=True).stdout
+    names = set(out.decode("utf-8").split("\0")) - set(deleted.decode("utf-8").split("\0"))
     return sorted(n for n in names if n not in SETUP_WRITES and n != MANIFEST and kind(n.lower().split("/")) == guard)
 
 

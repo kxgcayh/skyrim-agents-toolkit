@@ -1,6 +1,7 @@
 """tests/spin_reaper.py ends a spinning process within its deadline, and leaves one that exits by itself alone."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -60,7 +61,10 @@ def test_a_target_that_exits_at_once_is_still_the_reapers_own(tmp_path):
     assert _wait(p, 20) == 0
     lines = _marker_lines(marker, 3)
     assert lines[-1:] == ["exited"], lines
-    assert lines[1] in ("handle", "pidfd"), lines          # by reference, never by pid, on the platforms we test
+    # By reference, never by pid, where the platform offers one. Fork: macOS has neither a handle nor pidfd_open and
+    # takes the reaper's documented ppid fallback.
+    mode = "handle" if sys.platform == "win32" else "pidfd" if hasattr(os, "pidfd_open") else "ppid"
+    assert lines[1] == mode, lines
 
 
 def test_a_process_that_exits_by_itself_is_left_alone(tmp_path):

@@ -55,7 +55,7 @@ def test_git_success_counts_tracked_paths_and_worktrees(tmp_path, monkeypatch):
 def test_session_preflight_failure_never_claims_a_recycle_attempt(tmp_path, monkeypatch):
     from types import SimpleNamespace
     cfg = cfg_for(tmp_path)
-    cfg.update(sweep_every_hours=0, daily_enabled=False, recycle_bin_warn_gib=0,
+    cfg.update(sweep_every_hours=0, daily_enabled=False,
                free_floor_gib=0)
     monkeypatch.delenv("X4_HOUSEKEEP_SWEEP", raising=False)
     monkeypatch.delenv("SKYGUARD_HOUSEKEEP_SWEEP", raising=False)
@@ -83,25 +83,11 @@ def test_session_preflight_failure_never_claims_a_recycle_attempt(tmp_path, monk
     assert "moved 0 leftover" not in note
 
 
-def test_session_reports_large_recycle_bin_without_emptying_it(tmp_path,monkeypatch):
-    from types import SimpleNamespace
-    cfg = cfg_for(tmp_path)
-    cfg.update(recycle_bin_warn_gib=10,worktrees_warn=10**6,codex_sessions_warn_gib=10**6,
-               free_floor_gib=0,sweep_every_hours=0)
-    monkeypatch.delenv('X4_HOUSEKEEP_SWEEP',raising=False)
-    monkeypatch.delenv("SKYGUARD_HOUSEKEEP_SWEEP", raising=False)
-    monkeypatch.setattr(hk,'sweep_temp',lambda cfg:dict(rows={'recycled':0,'failed':0,
-        'kept: no Recycle Bin on this OS':0},failed=[]))
-    monkeypatch.setattr(hk,'dir_size',lambda *args:0)
-    monkeypatch.setattr(hk,'worktree_count',lambda *args:0)
-    monkeypatch.setattr(hk.certainty,'recycle_bin_usage',lambda:dict(bytes=12*1024**3,items=7))
-    monkeypatch.setattr(hk,'recycle',lambda *args:(_ for _ in ()).throw(AssertionError('report must not empty bin')))
-    if hasattr(hk,'_daily_module'):
-        monkeypatch.setattr(hk,'_daily_module',lambda:SimpleNamespace(due=lambda cfg:'disabled'))
-    state=tmp_path/'session-note.txt'
-    assert hk.session(cfg,state)==0
-    assert 'Recycle Bin is 12.0 GiB logical (7 items)' in state.read_text(encoding='utf-8')
-    assert 'review and empty deliberately' in state.read_text(encoding='utf-8')
+def test_the_bin_warning_threshold_is_a_setting(tmp_path):
+    config = tmp_path / "housekeep.json"
+    config.write_text('{"recycle_bin_warn_gib": 25}', encoding="utf-8")
+    assert hk.load_config(config)["recycle_bin_warn_gib"] == 25
+    assert hk.DEFAULTS["recycle_bin_warn_gib"] == 10
 
 
 def test_preexisting_hardlink_to_live_bytes_is_not_made_readonly(tree):
@@ -765,7 +751,10 @@ def test_off_windows_the_bin_leaves_everything_in_place_and_says_so(tmp_path, mo
     def no_shell(*a, **k):                     # never the real bin from a test, even if the platform check moved
         raise AssertionError("the Recycle Bin shell call ran")
 
-    monkeypatch.setattr(hk.subprocess, "run", no_shell)
+    monkeypatch.syspath_prepend(str(TOOL.parent))
+    from modding_harness import windows_recycle
+
+    monkeypatch.setattr(windows_recycle, "recycle", no_shell)
     res = hk.recycle([d])
     assert d.is_dir()
     assert "left in place" in res[str(d)], res
@@ -952,7 +941,6 @@ def bin_for(tmp_path):
 
 def sweep_cfg():
     cfg = hk.load_config(None)
-    cfg['recycle_bin_warn_gib'] = 0  # no real user-bin inventory in unit fixtures
     cfg["temp_prefixes"] = ["skyrim-harness-", "t11-nohome-"]
     return cfg
 
@@ -1013,7 +1001,10 @@ def _only(monkeypatch, trigger, tmp_path):
     def no_shell(*a, **k):
         raise AssertionError("the Recycle Bin shell call ran")
 
-    monkeypatch.setattr(hk.subprocess, "run", no_shell)
+    monkeypatch.syspath_prepend(str(TOOL.parent))
+    from modding_harness import windows_recycle
+
+    monkeypatch.setattr(windows_recycle, "recycle", no_shell)
 
 
 @pytest.mark.parametrize("trigger", ["PYTEST_CURRENT_TEST", "HARNESS_FIXTURE_ROOT"])
@@ -1041,7 +1032,8 @@ def test_an_integration_test_opts_in_to_the_real_bin_explicitly(tmp_path, monkey
 
 
 def test_the_users_sweep_switch_never_blocks_the_recycle_bin(tmp_path, monkeypatch, capsys):
-    """review2 B-tools L2 / C-docs L7: SKYGUARD_HOUSEKEEP_SWEEP=off is a user switch for the session sweep only. With
+    """review2 B-tools L2 / C-docs L7: SKYGUARD_HOUSEKEEP_SWEEP=off is a user switch for the session start's background helpers (the sweep, and
+    since 4.3 the update check) only. With
     no test marker, `housekeep recycle` (and so apply and kb-guard's rotation) must reach the shell, not refuse with
     "under the test harness". The shell is stubbed to raise: reaching it is the proof, and nothing is recycled."""
     d = tmp_path / "x"
@@ -1256,7 +1248,18 @@ def test_the_tool_never_deletes_permanently():
     for call in ("os.unlink(", "os.remove(", "shutil.rmtree(", ".unlink(", "os.rmdir(", ".rmdir(",
                  "FileSystem]::Delete"):                    # the VB call: its 'OnlyErrorDialogs' skips the nuke prompt
         assert call not in src, call
-    import re
-    flags = re.findall(r"fFlags = ([^}]+?) \}", src)         # the expression itself, never a comment about it
-    assert len(flags) == 1, flags
-    assert {"0x4000", "0x40"} <= set(re.findall(r"0x[0-9A-Fa-f]+", flags[0])), flags  # nuke warning + undo
+    assert "SHFileOperationW" not in src
+    assert "from modding_harness.windows_recycle import recycle" in src
+
+
+def test_an_empty_or_odd_recycler_failure_never_reads_as_success(monkeypatch):
+    """The shared helpers test each recycle result for truth: "" or 0 from the recycler must become a named failure."""
+    monkeypatch.syspath_prepend(str(Path(hk.__file__).resolve().parent))
+    import modding_harness.windows_recycle as wr
+    monkeypatch.setattr(hk, "under_test_harness", lambda: False)
+    monkeypatch.setattr(hk, "has_recycle_bin", lambda: True)
+    monkeypatch.setattr(hk, "bin_refusal", lambda p: "")
+    monkeypatch.setattr(wr, "recycle", lambda paths: {"a": "", "b": None, "c": 0, "d": "too big"})
+    out = hk.recycle(["a", "b", "c", "d"])
+    assert out["b"] is None and out["d"] == "too big"
+    assert "without a message" in out["a"] and "without a message" in out["c"]

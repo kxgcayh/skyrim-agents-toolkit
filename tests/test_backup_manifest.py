@@ -176,7 +176,10 @@ def test_the_manifest_line_records_the_copy(tmp_path):
     src = str(tmp_path) + ("/Data\\" if os.name == "nt" else "//Data/") + "Skyrim_VR - Main.bsa"
     backup.run(str(tmp_path), "Write", src, False, FixedAudit(str(tmp_path)), agent="claude", session_id="s-1")
     (m,) = manifest(tmp_path)
-    assert m == {"v": 1, "ts": TS, "src": src, "dest": TS + "__" + safe(src), "size": 3000,
+    flat = safe(src)
+    if len(flat) > backup.MAX_FLAT_NAME:   # a deep tmp_path (the mutation sandbox's) is shortened: hash + the name's end
+        flat = hashlib.sha256(flat.encode("utf-8", "surrogateescape")).hexdigest()[:12] + "_" + flat[-backup.MAX_FLAT_NAME + 13:]
+    assert m == {"v": 1, "ts": TS, "src": src, "dest": TS + "__" + flat, "size": 3000,
                  "sha256": hashlib.sha256(body).hexdigest(), "tool": "Write", "agent": "claude", "session_id": "s-1"}
     assert (bdir(tmp_path) / m["dest"]).read_bytes() == body
 

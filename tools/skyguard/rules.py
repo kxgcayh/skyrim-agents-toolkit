@@ -31,6 +31,20 @@ REMOVED = frozenset({
 # this install (a full reset of a 700+ plugin order); add a command here only once it has been measured.
 DEVBENCH_DENY = (("smp", "reset"),)
 
+# MCP tools refused on ANY server by their tool name (4.2). SkyLink AI for SE/AE (Nexus 175682) 1.5.0 added them, read
+# from its SkyrimMCP.dll metadata (methods InstallPlugin, SortLoadOrder, CleanPlugins and their [Description]s):
+# InstallPlugin copies a plugin into the MO2 mods folder and activates it, SortLoadOrder runs LOOT and applies the
+# order, CleanPlugins runs SSEEdit's Quick Auto Clean, which rewrites plugins in place. Not listed: its builders
+# (CreatePlugin, CompileScript, PackageOverrideMod, PrepareScriptSources) write only into SkyLink's own Build
+# folder, the same class as the xelib/Caprica routes the shell rules allow. The server name is the user's choice
+# (SkyLink's example config calls it `skyrim`), so it is not read. MEASURED 2026-11-22: the 1.5.0 server's own
+# tools/list returns these spellings. It sets no explicit name (the SDK derives it), so names are still
+# compared with case and `-_.` separators ignored (mcp_rules.tool_key), for a later build. DATA.
+MCP_WRITE_TOOLS = frozenset(("install_plugin", "sort_load_order", "clean_plugins"))
+# MCP tools on ANY server that can run a console line: judged against DEVBENCH_DENY, like DevBench's console and
+# papyrus tools (SkyLink's ExecuteConsoleCommand, and CallPapyrusFunction, which can call a console-running native).
+MCP_CONSOLE_TOOLS = frozenset(("execute_console_command", "call_papyrus_function"))
+
 RULES = {
     'S-INERT-NOCMD': {
         "decision": 'deny',
@@ -159,6 +173,38 @@ RULES = {
         "template": (
         'Blocked: Champollion on {file} inside Data/Scripts has destroyed .psc sources before.\n'
         'Copy the .pex to a temp folder and run it there.'
+    ),
+    },
+    'S-BODYSLIDE-BUILD': {
+        "decision": 'deny',
+        "hook": 'protect-bash',
+        "legacy": False,
+        "prefixes": [],
+        "template": (
+        'Blocked: this BodySlide batch build would write its meshes into {file}, over your mods\' files.' + '\n'
+        'Build into a scratch folder (--targetdir "<folder>" --quiet), then install that folder as a mod.'
+    ),
+    },
+    # 4.3: a helper launched DETACHED (DETACHED_PROCESS) gives each console child it starts a visible window
+    # (tools/skyguard/detached.py; user ruling 2026-11-24: only this, never a deliberate visible console).
+    'S-NO-DETACHED-LAUNCH': {
+        "decision": 'deny',
+        "hook": 'protect-bash',
+        "legacy": False,
+        "prefixes": [],
+        "template": (
+        'Blocked: this launches a process DETACHED ({op}); every console program it starts would open a visible window.' + '\n'
+        'Use creationflags=CREATE_NO_WINDOW (0x08000000), optionally | CREATE_NEW_PROCESS_GROUP (0x200): the child still outlives the caller.'
+    ),
+    },
+    'W-NO-DETACHED-LAUNCH': {
+        "decision": 'deny',
+        "hook": 'protect-files',
+        "legacy": False,
+        "prefixes": [],
+        "template": (
+        'Blocked: this writes code that launches a process DETACHED ({op}); every console program it starts would open a visible window.' + '\n'
+        'Use creationflags=CREATE_NO_WINDOW (0x08000000), optionally | CREATE_NEW_PROCESS_GROUP (0x200): the child still outlives the caller.'
     ),
     },
     'S-RELATIVE-UNKNOWN': {
@@ -471,6 +517,26 @@ RULES = {
         # op: self_rules EDITS/CREATES/LINKS (T8 fix round 2, N4). "this command" keeps the text apart from
         # W-SELF-GUARD's "Note: this changes {file}" -- a bare "this {op}" would match both (codes.matches).
         'Note: this command {op} {file}, part of the safety guards themselves.'
+    ),
+    },
+    'S-MCP-WRITE': {
+        "decision": 'deny',
+        "hook": 'protect-mcp',
+        "legacy": False,
+        "prefixes": [],
+        "template": (
+        "Blocked: the MCP tool '{op}' installs, cleans or reorders plugins in your load order, outside the safety\n"
+        'checks. Do it with your mod manager (or House Carl for an edit), or run it yourself.'
+    ),
+    },
+    'S-MCP-MESH-WRITE': {
+        "decision": 'deny',
+        "hook": 'protect-mcp',
+        "legacy": False,
+        "prefixes": [],
+        "template": (
+        "Blocked: this Outfit Studio call would write into {file}, where the game or your mod manager loads files.\n"
+        'Save or export into a scratch folder (or BodySlide\'s own folder), then install the result as a mod.'
     ),
     },
     'S-INERT-NOINPUT': {

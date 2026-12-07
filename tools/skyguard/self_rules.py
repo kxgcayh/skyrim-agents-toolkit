@@ -93,6 +93,9 @@ def install_kind(rel: List[str]) -> str:
                      [".claude", "backups", "save-backups"])
             or rel[:3] == [".modding-agent-harness", "backups", "saves"]):
         return STATE
+    if rel in ([".agents", "hooks.json"], [".agents", "hooks.json.template"], [".agents", "hooks", "agy-guard.py"],
+               ["tools", "codex-posix-setup.py"]):
+        return GUARD
     if rel[0] == ".codex":
         return GUARD
     if rel == ["tools", "agent-harness.py"] or rel[:2] in ([".opencode", "hooks"], [".opencode", "plugins"]):
@@ -129,7 +132,7 @@ def user_kind(rel: List[str]) -> str:
 
 
 # A folder ABOVE guard files: moving or restoring it moves or restores them (`mv .claude x`, `git checkout -- tools`).
-_HOLDERS = ([".claude"], [".claude", "backups"], ["tools"], ["agent"])
+_HOLDERS = ([".claude"], [".claude", "backups"], [".agents"], [".agents", "hooks"], ["tools"], ["agent"])
 _SAVE_HOLDERS = ([".claude"], [".claude", "backups"],
                  [".modding-agent-harness"], [".modding-agent-harness", "backups"])
 

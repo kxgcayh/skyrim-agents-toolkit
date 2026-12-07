@@ -230,6 +230,55 @@ class DailyRunGovernance(Fixture):
         self.assertEqual(len(doc["actions"]), res["deferred"])
         self.assertTrue((self.out / "task" / "build" / "a.obj").exists())
 
+    def test_a_folder_zipped_as_the_deadline_passes_still_has_its_payload_recycled(self):
+        recycled, noted, res, victim = self._zip_past_the_deadline()
+        self.assertEqual([str(victim)], recycled)
+        self.assertEqual([], noted)
+        self.assertEqual(0, res["failed"])
+
+    def test_the_payload_grace_still_caps_recycling(self):
+        with patch.object(h, "ARCHIVE_PAYLOAD_GRACE_S", 0):
+            recycled, noted, res, victim = self._zip_past_the_deadline()
+        self.assertEqual([], recycled)
+        self.assertEqual(1, len(noted))
+        self.assertIn("deadline", next(iter(noted[0].values())))
+        self.assertTrue(victim.exists())
+
+    def _zip_past_the_deadline(self):
+        victim = self.d / "slow-task" / "big.bin"
+        victim.parent.mkdir()
+        victim.write_bytes(b"x")
+        noted, recycled = [], []
+        # Fork: 1 s of headroom so the action starts before the deadline under a loaded parallel run (a 0.1 s
+        # budget was spent building the Guard and the action was deferred unzipped); the fake zip then outlives it.
+        deadline = time.time() + 1.0
+
+        class FakeArchive:
+            class ArchiveError(Exception):
+                pass
+
+            @staticmethod
+            def archive_folder(path, nas, recycler, extra):
+                time.sleep(max(0.0, deadline - time.time()) + 0.2)   # the zip outlives the deadline
+                return {"victims": [victim], "zip": "z.zip"}
+
+            @staticmethod
+            def verify_source(path, rec):
+                return None
+
+            @staticmethod
+            def note_leftovers(path, left):
+                noted.append(left)
+
+        act = {"class": "archive", "path": str(victim.parent), "nas": str(self.d / "nas"), "bytes": 1, "hash": "",
+               "task": "slow-task"}
+        cfg = dict(self.cfg, approved_sha256=h.cleanup_code_sha256())
+        with patch.object(h, "_archive_module", lambda: FakeArchive), patch.object(h, "check", lambda *a, **k: ""), \
+                patch.object(h, "archive_keeps", lambda *a, **k: []):
+            res = h.apply({"actions": [act]}, cfg, recycler=lambda ps: (recycled.extend(ps), {p: None for p in ps})[1],
+                          deadline=deadline, summary=True)
+        return recycled, noted, res, victim
+
     def test_recycling_is_batched_not_one_shell_call_per_item(self):
         calls = []
         acts = [{"class": "build", "path": str(self.d / "f{}.obj".format(i)), "bytes": 1, "hash": "", "task": ""}
@@ -262,29 +311,6 @@ class NeverAskDeletePermanently(unittest.TestCase):
         # mapped drive letter (DRIVE_REMOTE, 4) must be refused before the shell is ever called.
         with patch.object(h, "_drive_type", lambda s: 4):
             self.assertIn("network", h.bin_refusal(str(self.d / "x.txt")))
-
-    def test_a_folder_holding_an_over_long_path_is_refused(self):
-        deep = self.d.joinpath(*(["a" * 40] * 7), "f.txt")
-        touch(deep)
-        self.assertIn("longer than", h.bin_refusal(self.d / ("a" * 40)))
-
-    def test_something_bigger_than_the_bin_is_refused(self):
-        touch(self.d / "big.bin", data=b"x" * 4096)
-        with patch.object(h, "bin_capacity", lambda p: 1024):
-            self.assertIn("bigger than", h.bin_refusal(self.d / "big.bin"))
-        self.assertEqual("", h.bin_refusal(self.d / "big.bin") if os.name == "nt" else "")
-
-    @unittest.skipUnless(os.name == "nt", "the Recycle Bin path is Windows-only")
-    def test_a_refused_item_never_reaches_the_shell(self):
-        touch(self.d / "big.bin", data=b"x" * 4096)
-        sent = []
-        with patch.object(h, "bin_capacity", lambda p: 1024), \
-                patch.dict(os.environ, {"HOUSEKEEP_REAL_BIN_IN_TESTS": "1"}), \
-                patch.object(h.subprocess, "run", lambda *a, **k: sent.append(k.get("input")) or None):
-            res = h.recycle([self.d / "big.bin"])
-        self.assertEqual([], sent)
-        self.assertIn("bigger than", res[str(self.d / "big.bin")])
-
 
 if __name__ == "__main__":
     unittest.main()

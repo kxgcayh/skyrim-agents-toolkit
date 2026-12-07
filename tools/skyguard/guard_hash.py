@@ -20,6 +20,7 @@ eight files at once is not seen by the hash (the per-call S-SELF-GUARD note stil
 from __future__ import annotations
 
 import collections
+from codecs import BOM_UTF8 as BOM
 import hashlib
 import re
 from typing import Dict, Iterable, List, Tuple
@@ -51,7 +52,7 @@ def normalised(rel: str, data: bytes) -> Tuple[bytes, Dict[str, str]]:
     slots = CONFIGURED.get(rel.replace("\\", "/"))
     if not slots:
         return data, {}
-    if rel.replace("\\", "/").endswith(".ps1") and data.startswith(b"\xef\xbb\xbf"):
+    if rel.replace("\\", "/").endswith(".ps1") and data.startswith(BOM):
         # An encoding marker makes UTF-8 paths readable by PowerShell 5.1; it
         # adds no command or policy. Keep the canonical source hash stable.
         data = data[3:]
@@ -96,3 +97,73 @@ def inconsistent(per_file: Iterable[Tuple[str, Dict[str, str]]]) -> List[str]:
         keep = winners[0] if len(winners) == 1 else None
         out += [f for f, v in held if v != keep and f not in out]
     return out
+
+
+def encode_powershell(path):
+    """Make setup's UTF-8 path substitutions readable by Windows PowerShell 5.1."""
+    import os
+    from pathlib import Path
+    import stat
+    import time
+    import uuid
+    from modding_harness import durable
+    path = Path(path)
+    if path.parts[-3:] != (".codex", "hooks", "skyguard-entry.ps1"):
+        raise ValueError("only the toolkit's named PowerShell hook can be normalized")
+    root = path.absolute().parents[2].resolve()
+    path = root / ".codex/hooks/skyguard-entry.ps1"
+    # Reject redirects even when they point somewhere else inside the toolkit.
+    for item in (path.parent.parent, path.parent, path):
+        info = item.lstat()
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+            raise ValueError("PowerShell hook path traverses a symbolic link or redirected reparse point")
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("hook encoding requires an independent regular file")
+    before = durable.identity(path)
+    with path.open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError("PowerShell hook exceeds its encoding budget")
+    text = raw.decode("utf-8-sig").encode("utf-8")
+    wanted = (BOM if raw.startswith(BOM) or not text.isascii() else b"") + text
+    if wanted == raw:
+        return False
+    mode = path.stat().st_mode & 0o777
+    if not mode & 0o222:
+        raise ValueError("read-only PowerShell hook requires separate review")
+    part = path.with_name(".encoding-" + uuid.uuid4().hex)
+    deadline = time.monotonic() + 10
+    try:
+        with part.open("xb", buffering=0) as stream:
+            durable.write_all(stream.fileno(), wanted)
+            os.fsync(stream.fileno())
+        os.chmod(part, mode)
+        if durable.digest(part, deadline) != hashlib.sha256(wanted).hexdigest():
+            raise OSError("PowerShell encoding failed readback")
+        if (durable.identity(path) != before or durable.digest(path, deadline) != hashlib.sha256(raw).hexdigest()
+                or durable.identity(path) != before):
+            raise OSError("PowerShell hook changed during encoding")
+        durable.check_deadline(deadline)
+        os.replace(part, path)
+        durable.sync_dir(path.parent)
+    finally:
+        if part.exists():
+            os.chmod(part, part.stat().st_mode | 0o200)
+            part.unlink()
+    return True
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    parser = argparse.ArgumentParser(description="Normalize the configured PowerShell hook encoding.")
+    parser.add_argument("command", choices=("encode-powershell",))
+    parser.add_argument("path", type=Path)
+    args = parser.parse_args()
+    try:
+        encode_powershell(args.path)
+    except (ValueError, OSError) as exc:
+        parser.exit(2, "hook encoding refused: " + str(exc) + "\n")

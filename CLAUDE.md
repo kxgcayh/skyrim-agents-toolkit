@@ -5,9 +5,9 @@ Guidance for AI coding agents working in this Skyrim install. Agent-specific not
 
 ## What This Is
 
-A modded Skyrim installation. This fork targets Skyrim on PC (SE and AE). Adapt paths and version-specific notes to your Skyrim version: SE, AE, VR, or LE. VR notes are inherited from upstream and untested here; VR-specific behavior is flagged throughout — never assume SSE behavior equals VR behavior.
+A modded Skyrim installation. This fork targets Skyrim on PC (SE and AE). This fork has no self-updater. It incorporates upstream changes through Git merges. Adapt paths and version-specific notes to your Skyrim version: SE, AE, VR, or LE. VR notes are inherited from upstream and untested here; VR-specific behavior is flagged throughout — never assume SSE behavior equals VR behavior.
 
-`setup.sh` detects your mod manager and fills in the Key Paths below accordingly. **If it detected Mod Organizer 2, read the MO2 note in Key Paths before reading or writing any mod file** — MO2 has no real `Data/` folder, so the obvious path is the wrong one. See "Mod Manager Layout" in `KNOWLEDGEBASE.md`.
+`setup.sh` fills in the Key Paths below for your mod manager. **If it detected Mod Organizer 2, read the MO2 note in Key Paths before reading or writing any mod file** — MO2 has no real `Data/` folder, so the obvious path is the wrong one. See "Mod Manager Layout" in `KNOWLEDGEBASE.md`.
 
 ## Key Paths
 
@@ -47,7 +47,7 @@ All under `tools/`:
 - **ReSaver CLI**: headless save queries/cleaning; write ops need `--apply` and write a new file (skill `skyrim-save`).
 - **cosave-info**: SKSE co-save survey (Python 3); sits next to its `.ess`.
 - **skyrim-winner**: authority on record winners across active load order (needs xeditlib; skill `triage-and-conflicts`).
-- **DevBench**: live in-game REST/MCP inspect/exec (commands: `alive health ping state inspect exec call describe notify tool`; skill `devbench`).
+- Use DevBench for live game work. Check pause requirements in skill `devbench` before asking the user to close a menu. Verify the result in-game.
 
 > **Note**: only papyrus-triage and crash-triage are bundled (Python 3, no install). How to install and verify the rest: `docs/installing-tools.md`.
 
@@ -130,14 +130,14 @@ the same text. Read `## Preference details` too, then `## Index` and only the se
 preference ("always…", "never…", "from now on…"), add it to that section. When you create the
 file, start it with an empty `## My preferences` section.
 
-**Why the split.** The upgrade path is "extract the new zip over your install", so any shipped file is replaced on update; the local file never is.
+**Why the split.** A Git merge can change shipped files. Your local knowledgebase stays outside that merge.
 
 ### The copy that covers the install you already have
 
 At every session start the guards run `tools/kb-guard.sh`. It snapshots the knowledgebase files and
 the generated instruction files into `.claude/backups/kb/<stamp>/` when they change, and alarms if one
 vanishes, empties or loses more than half its bytes. No session hooks on your agent? Run
-`bash tools/kb-guard.sh --verbose` yourself at the start of a session. ⚠ The snapshot is the
+`bash tools/kb-guard.sh --verbose` yourself at the start of a session. The snapshot is the
 protection and the alarm is a convenience: an update that REPLACES a file with a bigger one raises
 no alarm. Details: `docs/safety-philosophy.md`.
 
@@ -193,7 +193,7 @@ verify every new field, pass `--PackageVersion` as the translation package versi
 **Rule**: Any record your mod needs must live in the ESP you're building. Copy the record (SNDR, SPEL, MGEF, WEAP, etc.) into your own plugin rather than referencing another mod's.
 - **Hard master dependencies** (MAST records): acceptable when overriding or extending a specific mod's content.
 - **Soft `GetFormFromFile()` dependencies on other mods**: almost always avoidable. Copy the asset, create your own record.
-- **Even vanilla records can be overridden by other plugins.** `Skyrim.esm` is always loaded, but any plugin later in the load order may change a vanilla record your mod references, silently changing your mod's behaviour. Copy any vanilla record whose specific behaviour your mod relies on (a magic effect's archetype, a sound descriptor, a spell) into your own plugin and reference your copy. Bare vanilla FormID references are fine only for markers/anchors (e.g. `XMarker`) and keywords used purely for matching.
+- **Even vanilla records can be overridden by other plugins.** Any later plugin may change a vanilla record your mod references, silently changing its behaviour. Copy any vanilla record whose specific behaviour your mod relies on (a magic effect's archetype, a sound descriptor, a spell) into your own plugin and reference your copy. Bare vanilla FormID references are fine only for markers/anchors (e.g. `XMarker`) and keywords used purely for matching.
 
 ## Safety Rules
 
@@ -284,7 +284,7 @@ The confidence scale (95-100% verified, 80-94% strong, 60-79% research more, < 6
 
 **Before implementing any mechanic — even a novel one — identify how vanilla Skyrim handles the closest equivalent and model the solution on that pattern.**
 
-Approaches disconnected from how the engine actually works lead to silent failures: Concentration stagger locks, script-cast stagger spells with no visible animation, ValueModifier Touch spells cast from static markers that don't deliver damage. The vanilla game is proof-of-concept. If vanilla doesn't do it that way, ask *why* before choosing your approach.
+Approaches disconnected from how the engine works fail silently: Concentration stagger locks, script-cast stagger spells with no visible animation, ValueModifier Touch spells cast from static markers that don't deliver damage. The vanilla game is proof-of-concept. If vanilla doesn't do it that way, ask *why* before choosing your approach.
 
 **Practical process:**
 1. Identify the vanilla analogue (e.g. "bleed on weapon swing" → Bleeding Strikes / Bladesman perk)
@@ -300,7 +300,7 @@ Worked examples: `kb/engine-and-combat.md`, *Stagger & Bleed — Vanilla Alignme
 
 **Before writing any Papyrus workaround, ask: "How does the game already handle this?"**
 
-"Simple" in Skyrim modding means simple from the engine's perspective — not simple as code. A 3-line Papyrus hack that polls state every tick is NOT simpler than a 1-line `AddPerk()` call, because the perk is what the engine natively understands. Script-based polling fights the engine; native mechanisms work with it.
+"Simple" in Skyrim modding means simple from the engine's perspective — not simple as code. A Papyrus hack polling state every tick is NOT simpler than one `AddPerk()` call, which the engine natively understands. Script-based polling fights the engine; native mechanisms work with it.
 
 **Rule:** Use the engine's own systems first. Papyrus is a supplement, not a replacement.
 
@@ -320,7 +320,6 @@ Worked examples: `kb/engine-and-combat.md`, *Stagger & Bleed — Vanilla Alignme
 
 - This does **NOT** mean cut corners, and does **NOT** mean skip steps where the user is genuinely needed (e.g. in-game testing only they can do).
 - It means: verify formats, read the actual files, research the established technique (web + Nexus), confirm tool capabilities, and de-risk uncertain steps with a cheap spike — *then* make the change.
-- On any in-game problem, test it yourself through DevBench before asking the user (skill `devbench`).
 - **Catch CTD-class failures in tooling, not the headset** — cross-validate authored assets with an independent parser; don't trust same-tool readback.
 
 Every in-game test cycle costs the user real time. Burn your own tokens on verification so theirs aren't wasted on avoidable trial-and-error.

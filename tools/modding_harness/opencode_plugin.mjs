@@ -134,6 +134,18 @@ function shellName(configShell) {
   return grammar
 }
 
+// Every Python the plugin starts runs ISOLATED (-I): a sitecustomize.py on PYTHONPATH runs inside a
+// non-isolated interpreter before the adapter, so it could print a forged allow verdict and exit 0
+// (MEASURED in the X4 toolkit, F380). -I also drops two variables that change no import, so each is
+// carried as its option: PYTHONDONTWRITEBYTECODE as -B, PYTHONUTF8 as -X utf8 / -X utf8=0. An
+// adapter that imports a sibling module puts its own directory on sys.path, as -I removes it.
+function isolation() {
+  const flags = [process.env.PYTHONDONTWRITEBYTECODE ? "-IB" : "-I"]
+  if (process.env.PYTHONUTF8 === "1") flags.push("-X", "utf8")
+  else if (process.env.PYTHONUTF8 === "0") flags.push("-X", "utf8=0")
+  return flags
+}
+
 let pythonCache = null
 function findPython(deadline) {
   if (pythonCache) return pythonCache
@@ -146,7 +158,7 @@ function findPython(deadline) {
   for (const c of cands) {
     const remaining = deadline - performance.now()
     if (remaining <= 0) throw inertError("the guard transport budget expired while finding Python")
-    const r = spawnSync(c[0], [...c.slice(1), "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"], {
+    const r = spawnSync(c[0], [...c.slice(1), ...isolation(), "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"], {
       stdio: "ignore",
       timeout: Math.max(1, Math.min(15000, Math.floor(remaining))),
       windowsHide: true,
@@ -213,7 +225,7 @@ function runAdapter(adapter, event, payload, startedAt) {
     }
     let child
     try {
-      child = spawn(py[0], [...py.slice(1), adapter, event], {
+      child = spawn(py[0], [...py.slice(1), ...isolation(), adapter, event], {
         stdio: ["pipe", "pipe", "ignore"],
         windowsHide: true,
         detached: !WIN, // its own process group, so a timeout can kill the whole tree
@@ -262,6 +274,9 @@ return async ({ directory, client }) => {
   const callKey = input => JSON.stringify([input.sessionID ?? "", input.callID ?? ""])
   const serverRow = server => ({ server, prefix: server.replace(/[^a-zA-Z0-9_-]/g, "_") + "_" })
   const MCP_STATES = new Set(["connected", "disabled", "failed", "needs_auth", "needs_client_registration"])
+  // The toolkit's session notice (a newer release is out; an earlier update failed), asked of the adapter
+  // ONCE per session: the adapter hands each notice out once, but the system prompt is rebuilt every turn.
+  const sessionNotes = new Map()
   const remember = (key, note) => {
     if (note) advisories.set(key, advisories.has(key) ? advisories.get(key) + "\n\n" + note : note)
   }
@@ -427,6 +442,22 @@ return async ({ directory, client }) => {
     "experimental.chat.system.transform": async (_input, output) => {
       if (output && Array.isArray(output.system)) {
         output.system.push(existsSync(adapter) ? BANNER : "GUARDS NOT LIVE: the guard adapter is missing, so every judged tool call will be refused until it is restored.")
+        // Once per chat session. OpenCode 1.18 also runs this hook without a sessionID (outside a chat): no notice
+        // there, or one shared entry would answer for every later session of the process. The PROMISE is kept, so
+        // two turns of a new session at once share one ask: release.note marks a version as told on the first read,
+        // and a second ask would come back empty.
+        const session = _input?.sessionID
+        if (session && !sessionNotes.has(session) && existsSync(adapter)) {
+          // Its own adapter event: an adapter without it answers inert or fails, and a failed ask adds nothing. A
+          // missing notice must never cost the banner, nor repeat the preferences the "session" event gives.
+          // Started inside the chain: ask throws BEFORE it has a promise when no Python can be found or the budget is
+          // spent, and that must land in the "" below too, never throw out of this hook on every turn.
+          sessionNotes.set(session, Promise.resolve().then(() => ask("notice", { tool: "notice" }, {})).then(
+            (verdict) => verdict.decision === "advise" && !verdict.inert && typeof verdict.context === "string" ? verdict.context : "",
+            () => ""))
+        }
+        const note = session && sessionNotes.has(session) ? await sessionNotes.get(session) : ""
+        if (note) output.system.push(note)
         if (existsSync(join(directory, "KNOWLEDGEBASE.local.md"))) {
           try {
             const verdict = await ask("session", { tool: "preferences" }, {})

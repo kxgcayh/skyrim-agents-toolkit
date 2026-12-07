@@ -550,10 +550,230 @@ def test_echoing_the_recycle_bin_call_is_not_a_delete():
     assert got[0][0] != "deny", got
 
 
-@pytest.mark.parametrize("word,want", [("$B/x", "C:/G/.claude/backups/x"), ("$T/x", "$T/x"), ("$D/x", "$D/x")])
-def test_expand_assigned(word, want):
+def test_two_different_assignments_have_no_value():
+    """The move SOURCE expansion (_expand_certain) reads _assigned_value; an ambiguous name must have none."""
+    assert deletes._assigned_value("D", 'D=a; D=b') is None
+    assert deletes._assigned_value("D", 'D=a; echo x') == "a"
+
+
+@pytest.mark.parametrize("word,want", [("$B/x", "C:/G/.claude/backups/x"), ("$T/x", "$T/x"), ("$D/x", None)])
+def test_expand_unhidden(word, want):
     cmd = 'P="C:/G"; B="$P/.claude/backups"; D=a; D=b'
-    assert deletes._expand_assigned(word, cmd) == want
+    assert deletes._expand_unhidden(word, cmd) == want
+
+
+# ---- 4.3.2 item 5: a bash move destination guessed through an assignment that another form rewrites. Each form below
+# can change D after `D=<backups>`, so the move may leave the install: it must not read as a move within it.
+_BK = INSTALL + '/.claude/backups/x'
+_HIDDEN_REWRITES = {
+    "read": 'read -r D < /tmp/where',
+    "printf-v": 'printf -v D "%s" "$OUT"',
+    "plus-assign": 'D+=/../../../Temp',
+    "for": 'for D in /tmp/a; do :; done',
+    "declare-option": 'declare -n D',
+    "default-assign": ': "${D:=/tmp/x}"',
+    "array": 'D[0]=/tmp/x',
+    "mapfile": 'mapfile -t D < /tmp/list',
+    "arithmetic": '(( D = 1 ))',
+    "array-literal": 'D=(/tmp/x)',
+    "fd": 'exec {D}>/tmp/f',
+    "wait-p": 'sleep 1 & wait -n -p D',
+}
+
+
+@pytest.mark.parametrize("form", sorted(_HIDDEN_REWRITES))
+def test_a_move_whose_destination_variable_is_rewritten_by_a_hidden_writer_leaves(form):
+    cmd = 'D="' + _BK + '"; ' + _HIDDEN_REWRITES[form] + '; mv "' + INSTALL + '/Data/a.esp" "$D/"'
+    (decision, reason), fired = decide(cmd, cwd="C:/work")
+    assert decision == "deny" and fired & {"S-DEL-INSTALL", "S-WRITE-PLUGIN", "S-DEL-UNRESOLVED"}, (decision, fired,
+                                                                                                    reason)
+
+
+@pytest.mark.parametrize("assign_kw", ["", "export ", "local ", "declare ", "readonly "])
+def test_a_plainly_assigned_destination_is_still_guessed(assign_kw):
+    """The control: `N=v`, or `export|local|declare|readonly N=v` with no option, is the assignment the guess reads."""
+    cmd = assign_kw + 'D="' + _BK + '"; mv "' + INSTALL + '/Data/a.esp" "$D/"'
+    got = decide(cmd, cwd="C:/work")
+    assert got[0][0] != "deny", got
+
+
+# ---- 4.3.2 item 9: a protected path built in pieces (merged test list with X4; INSTALL = C:/t7/Skyrim VR). Each one
+# deletes or moves the install, or a plugin in it, and must be refused.
+_W = INSTALL.replace("/", "\\")
+_BUILT = {
+    "P1-file": ("powershell", "$t='" + _W + "\\Da'; $t+='ta\\a.esp'; Remove-Item $t"),
+    "P2": ("powershell", "$t='C:\\t7'; $t+='\\Skyrim VR'; Remove-Item $t -Recurse"),
+    "P5-split-name": ("powershell", "$t='C:\\t7\\Sky'; $t+='rim VR'; Remove-Item $t -Recurse"),
+    "P6-several": ("powershell", "$t='C:\\'; $t+='t7'; $t+='\\Skyrim VR'; Remove-Item $t -Recurse"),
+    "P7-move": ("powershell", "$t='C:\\t7'; $t+='\\Skyrim VR'; Move-Item $t C:\\elsewhere"),
+    "P-self-plus": ("powershell", "$t='C:\\t7'; $t = $t + '\\Skyrim VR'; Remove-Item $t -Recurse"),
+    "P-if-false": ("powershell", "$t='C:\\t7\\Sky'; if ($false) { $t+='x' }; Remove-Item ($t + 'rim VR') -Recurse"),
+    "B1": ("bash", "t='C:/t7'; t+='/Skyrim VR'; rm -rf \"$t\""),
+    "B2-split-name": ("bash", "t='C:/t7/Sky'; t+='rim VR'; rm -rf \"$t\""),
+    "B3-self-concat": ("bash", "t='C:/t7'; t=\"$t/Skyrim VR\"; rm -rf \"$t\""),
+    "B3-two-steps": ("bash", "t='C:/t7'; t=\"$t/Sky\"; t=\"${t}rim VR\"; rm -rf \"$t\""),
+    "B3-braced-only": ("bash", "t='C:/t7/Sky'; t=\"${t}rim VR\"; rm -rf \"$t\""),
+    "B3-space-then-step": ("bash", "t='C:/t7'; t=\"$t/Skyrim V\"; t=\"${t}R\"; rm -rf \"$t\""),
+    "P-self-plus-two-steps": ("powershell", "$t='C:\\t7'; $t = $t + '\\Sky'; $t = $t + 'rim VR'; Remove-Item $t -Recurse"),
+    "B5-mv": ("bash", "t='C:/t7'; t+='/Skyrim VR'; mv \"$t\" /c/elsewhere"),
+    "B-conditional-reset": ("bash", "t='C:/t7/Sky'; if [ -n \"$X\" ]; then t='C:/tmp/'; fi; t+='rim VR'; rm -rf \"$t\""),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_BUILT))
+def test_a_protected_path_built_in_pieces_is_refused(case):
+    shell, cmd = _BUILT[case]
+    (decision, reason), fired = decide(cmd, cwd="C:/work", shell=shell)
+    assert decision == "deny" and fired, (decision, fired, reason)
+
+
+_BUILT_OK = {
+    "P3-control": ("powershell", "$t='C:\\g\\other'; $t+='\\a'; Remove-Item $t -Recurse"),
+    "P-out-file": ("powershell", "$out=''; foreach ($l in 1..3) { $out+=$l }; $out | Out-File C:\\Temp\\o.txt"),
+    "P-add-content": ("powershell", "$msg='a'; $msg+='b'; Add-Content C:\\Temp\\log.txt $msg"),
+    "B4-control": ("bash", "t='C:/g/other'; t+='/a'; rm -rf \"$t\""),
+    "B6-unknown-base": ("bash", "read t; t+='/Skyrim VR'; rm -rf \"$t\""),
+    "B-echo": ("bash", "t='a'; t+='b'; echo \"$t\""),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_BUILT_OK))
+def test_a_path_built_in_pieces_outside_every_root_stays_allowed(case):
+    shell, cmd = _BUILT_OK[case]
+    assert decide(cmd, cwd="C:/work", shell=shell)[0][0] == "allow"
+
+
+# ---- 4.3.2 item 11: bash and PowerShell expand a variable BEFORE `cmd /c` runs the line; cmd read the leftover `$t`
+# as a harmless file of that name.
+_CMD_C = {
+    "ps-certain": ("powershell", "$t='" + _W + "\\Data\\a.esp'; cmd /c del $t", {"S-DEL-INSTALL"}),
+    "bash-certain": ("bash", "t='" + INSTALL + "/Data/a.esp'; cmd //c del \"$t\"", {"S-DEL-INSTALL"}),
+    "ps-one-word": ("powershell", "$t='C:\\t7'; cmd /c \"rd /s /q $t\"", {"S-SAVE-STORE"}),
+    "ps-unknown": ("powershell", "cmd /c rd /s /q $x; echo '" + _W + "'", {"S-DEL-UNRESOLVED"}),
+    "ps-env": ("powershell", "cmd /c del $env:X; echo '" + _W + "'", {"S-DEL-UNRESOLVED"}),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_CMD_C))
+def test_a_variable_the_outer_shell_expands_for_cmd_c_is_judged(case):
+    shell, cmd, rules = _CMD_C[case]
+    got = decide(cmd, cwd="C:/work", shell=shell)
+    assert got[0][0] == "deny" and got[1] == rules, got
+
+
+@pytest.mark.parametrize("shell,cmd", [
+    ("powershell", "$t='C:\\tmp\\x.txt'; cmd /c del $t"),
+    ("powershell", "cmd /c del $x"),
+    ("bash", "cmd //c del \"$TMP/x.txt\""),
+    ("powershell", "cmd /c del '$t'; echo 'C:\\elsewhere'"),
+])
+def test_a_cmd_c_variable_outside_every_root_stays_allowed(shell, cmd):
+    assert decide(cmd, cwd="C:/work", shell=shell)[0][0] == "allow"
+
+
+# ---- 4.3.2 release review (guard): each was allowed on the reviewed head.
+_REVIEW = {
+    # A second reading, never a replacement: v4.3.1 refused these, the first item-11 version allowed them.
+    "cmd-c-pwd-bash": ("bash", 'cmd //c rd /s /q "$(pwd)/Data"', INSTALL),
+    "cmd-c-pwd-ps": ("powershell", 'cmd /c rd /s /q "$(Get-Location)\\Data"', INSTALL),
+    "cmd-c-mixed": ("bash", 't=Data; u=$(date); cmd //c "rd /s /q $t & echo $u"', INSTALL),
+    # Destination guesses through a name written more than once, or by a writer that names no variable.
+    "dest-then-rewrite": ("bash", 'D="' + _BK + '"; if [ -d /tmp ]; then D=/tmp; fi; mv "' + INSTALL
+                          + '/Data/a.esp" "$D/"', "C:/work"),
+    "dest-second-assignment": ("bash", 'D="' + _BK + '"; X=1 D=/tmp; mv "' + INSTALL + '/Data/a.esp" "$D/"',
+                               "C:/work"),
+    "dest-reply": ("bash", 'REPLY="' + _BK + '"; read -r; mv "' + INSTALL + '/Data/a.esp" "$REPLY/"', "C:/work"),
+    "dest-indirect": ("bash", 'D="' + _BK + '"; n=D; printf -v "$n" %s /tmp; mv "' + INSTALL + '/Data/a.esp" "$D/"',
+                      "C:/work"),
+    "dest-coproc": ("bash", 'D="' + _BK + '"; coproc D { cat; }; mv "' + INSTALL + '/Data/a.esp" "$D/"', "C:/work"),
+    # More appends than values kept: the value with every append applied always stays.
+    "five-appends": ("powershell", "$t='C:\\'; $t+='t7'; $t+='\\'; $t+='Sky'; $t+='rim VR'; Remove-Item $t -Recurse",
+                     "C:/work"),
+}
+
+
+_REVIEW.update({
+    # Review of the fix commit (F4, F9).
+    "dest-mapfile-default": ("bash", 'MAPFILE="' + _BK + '"; mapfile < /tmp/l; mv "' + INSTALL + '/Data/a.esp" "$MAPFILE/"',
+                             "C:/work"),
+    "dest-coproc-after-then": ("bash", 'D="' + _BK + '"; if x; then coproc D { cat; }; fi; mv "' + INSTALL
+                               + '/Data/a.esp" "$D/"', "C:/work"),
+    "cmd-c-quoted-line": ("bash", "t='C:/t7'; cmd /s /c \"rd /s /q \"$t/Skyrim VR\"\"", "C:/work"),
+    # Review of 4b19003.
+    "dest-eval-rewrite": ("bash", 'D="' + _BK + '"; eval D=/tmp; mv "' + INSTALL + '/Data/a.esp" "$D/"', "C:/work"),
+    "dest-trap-rewrite": ("bash", 'D="' + _BK + '"; trap \'D=/tmp\' DEBUG; mv "' + INSTALL + '/Data/a.esp" "$D/"',
+                          "C:/work"),
+    "dest-read-after-redirect": ("bash", 'D="' + _BK + '"; n=D; read <f "$n"; mv "' + INSTALL + '/Data/a.esp" "$D/"',
+                                 "C:/work"),
+    "dest-bash-rematch": ("bash", 'BASH_REMATCH="' + _BK + '"; [[ x =~ (x) ]]; mv "' + INSTALL
+                          + '/Data/a.esp" "$BASH_REMATCH/"', "C:/work"),
+    # Review of d4d614a.
+    "dest-read-quoted-prompt": ("bash", 'D="' + _BK + '"; n=D; read -p "> " "$n"; mv "' + INSTALL
+                                + '/Data/a.esp" "$D/"', "C:/work"),
+    "dest-read-after-2to1": ("bash", 'D="' + _BK + '"; n=D; read 2>&1 "$n"; mv "' + INSTALL + '/Data/a.esp" "$D/"',
+                             "C:/work"),
+    # Review of 3695a58: a quoted `>` before a background `&` must not hide the next statement.
+    "dest-read-after-background": ("bash", 'D="' + _BK + '"; echo ">"& read D; mv "' + INSTALL + '/Data/a.esp" "$D/"',
+                                   "C:/work"),
+})
+
+
+def test_a_powershell_variable_named_like_a_bash_builtin_still_resolves():
+    """Review of 4b19003: MAPFILE/COPROC are bash's own names only for the bash destination guess; PowerShell's
+    `$mapfile` resolves as before (a delete through it is judged on its value)."""
+    got = decide("$mapfile='" + INSTALL.replace("/", "\\") + "\\Data'; Remove-Item $mapfile -Recurse", cwd="C:/work",
+                 shell="powershell")
+    assert got[0][0] == "deny" and got[1] != {"S-DEL-UNRESOLVED"}, got
+
+
+@pytest.mark.parametrize("cmd", [
+    'B="' + _BK + '"; echo "B=$B"; mv "' + INSTALL + '/Data/a.esp" "$B/"',
+    'false || D="' + _BK + '"; for f in "$@"; do :; done; mv "' + INSTALL + '/Data/a.esp" "$D/"',
+    'false || D="' + _BK + '"; read -r x <<< "$y"; mv "' + INSTALL + '/Data/a.esp" "$D/"',
+    'false || D="' + _BK + '"; read -r x <<<"$y"; mv "' + INSTALL + '/Data/a.esp" "$D/"',
+], ids=["echo-mentions-the-name", "loop-over-args", "read-from-a-variable", "read-from-a-glued-variable"])
+def test_text_that_only_mentions_a_name_keeps_the_destination_guess(cmd):
+    """Review F5: only a real assignment or a writer's target position drops the guess, not a mention. (`false ||`
+    keeps the parser from resolving D itself, so the destination GUESS is what decides.)"""
+    assert decide(cmd, cwd="C:/work")[0][0] != "deny"
+
+
+@pytest.mark.parametrize("case", sorted(_REVIEW))
+def test_release_review_cases_are_refused(case):
+    shell, cmd, cwd = _REVIEW[case]
+    got = decide(cmd, cwd=cwd, shell=shell)
+    assert got[0][0] == "deny", got
+
+
+def test_the_readings_are_capped_with_every_fully_built_value_first():
+    """Review F8: at most MAX_READINGS readings; each name's value with every append applied comes first."""
+    from skyguard import assign
+    parts = []
+    for n in range(16):
+        parts.append("v{0}='C:/a{0}'".format(n))
+        parts += ["v{0}+='/p{1}'".format(n, k) for k in range(5)]
+    uses = " ".join('"$v{0}"'.format(n) for n in range(16))
+    readings = list(assign.append_readings("; ".join(parts) + '; rm -rf "$x"; echo ' + uses))
+    assert len(readings) == assign.MAX_READINGS
+    full = ["C:/a{0}/p0/p1/p2/p3/p4".format(n) for n in range(16)]
+    assert all(any(f in r for r in readings[:32]) for f in full)
+
+
+def test_a_huge_command_skips_the_built_path_readings():
+    from skyguard import assign
+    assert list(assign.append_readings("t='C:/x'; t+='/y'; " + "#" * assign.MAX_TEXT)) == []
+    assert list(assign.append_readings("t='C:/x'; t+='/y'"))
+
+
+def test_an_array_append_still_refuses_as_before():
+    got = decide('mods=(); mods+=(m); rm -rf "' + INSTALL + '/Data/${mods[@]}"', cwd="C:/work")
+    assert got[1] == {"S-DEL-UNRESOLVED"}, got
+
+
+def test_a_hidden_writer_of_another_name_leaves_the_guess_alone():
+    cmd = 'D="' + _BK + '"; read -r LINE < /tmp/x; mv "' + INSTALL + '/Data/a.esp" "$D/"'
+    got = decide(cmd, cwd="C:/work")
+    assert got[0][0] != "deny", got
 
 
 # Plan 8 T6 (T4 claims audit K6): `find` is ambiguous on Windows -- System32's find.exe searches text, Git's usr/bin

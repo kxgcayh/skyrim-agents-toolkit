@@ -30,17 +30,11 @@ def test_saves_are_neither_confirmed_nor_gated():
 
 
 def test_the_update_answer_names_a_path_a_user_can_follow():
-    """Review L6 F4/F7: the FAQ sent users to a "private" `upgrade-stage` workflow with no program named and a
-    required inventory that is not shipped, inside a file that tells Claude/Codex to stop reading."""
     readme = _read("README.md")
-    assert "For the 4.0 candidate" not in readme and "the private `upgrade-stage`" not in readme
+    assert "Merge the upstream Git changes into this fork." in readme
     assert "pre-update-snapshot.sh" in readme and "bash setup.sh --agent auto" in readme
-    upgrading = _read("docs/upgrading-native-hooks.md")
-    assert 'tools/agent-harness.py" upgrade-preview --installed-root' in upgrading
-    assert "make it from the unpacked folder" in upgrading
     adapting = _read("ADAPTING.md")
     assert adapting.startswith("# ADAPTING.md") and "protect-save-access" not in adapting
-    assert "upgrade-stage" not in adapting and "integrate-local-policy" not in adapting
     assert "**Which entry to call.**" in adapting
 
 
@@ -217,15 +211,6 @@ def test_evidence_files_carry_no_cpu_count():
     import re
     for p in (REPO / "docs" / "evidence").glob("*.md"):
         assert not re.search(r"\b\d+ logical CPUs", p.read_text(encoding="utf-8")), p.name
-
-
-def test_upgrade_docs_say_new_folder_is_the_zips_inner_versioned_folder():
-    """Review C-docs F10: `<new folder>` was ambiguous against the zip's one root `<slug>-<version>/`
-    (scripts/build_release_zip.py); the snapshot path and the candidate's relative paths need the inner folder."""
-    import json
-    slug = json.loads(_read("package.json"))["name"] + "-<version>/"
-    for rel in ("README.md", "docs/upgrading-native-hooks.md", "CHANGELOG.md"):
-        assert slug in _read(rel), rel
 
 
 def test_no_shipped_text_still_describes_the_retired_save_gate():

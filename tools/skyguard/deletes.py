@@ -75,6 +75,12 @@ KNOWN LIMITS (fix round 1, recorded, not handled):
   - (Task 7b) a variable built from another variable (`SP=...; Y="$SP/x"; rm -rf "$Y"`) stays unresolved -- only
     a plain literal counts; so does any name the text writes twice, even harmlessly (`echo "D=$D"`). ~80 such
     S-DEL-UNRESOLVED denies remain in the history.
+  - (4.3.2) a bash move destination is guessed through the command's own `N=v` text unless a hidden writer may
+    rewrite that name (assign.bash_hidden_writes); an `eval`, `source` or function that rewrites it is not seen
+    (turning the guess off for those newly refused 6 ordinary moves in 47,332 commands).
+  - (4.3.2) a path built in pieces (`+=`, `t="$t/x"`, `$t = $t + 'x'`) is read for the unresolved-delete fallback
+    only (assign.append_readings); a value made by `.Replace()`/`-replace`, one variable built from another appended
+    one, and array appends are not.
 
 NOT A DELETE: a command that only MENTIONS one (grep, rg, Select-String, echo, git log --grep, a data heredoc).
 """
@@ -920,11 +926,42 @@ def _assigned_value(name: str, command: str) -> Optional[str]:
     return vals.pop() if len(vals) == 1 and "" not in vals else None
 
 
-def _expand_assigned(word: str, command: str) -> str:
-    """The word with each variable the command itself assigns one value replaced by that text, three levels deep
-    (`B="$P/.claude/backups"`, `P="C:/Game"`). A pricing aid for where a MOVE lands or starts (final review B-I1:
-    every newly denied move into the install's own backups used such a variable), not a proof of the value."""
+def _expand_certain(word: str, command: str, dialect: str) -> Optional[str]:
+    """The word with its same-command assignments expanded, for a move SOURCE: None unless every variable met at ANY
+    level (`$d="$q/Data"`, then `$q`) is written exactly once in the command and nothing poisons resolution (assign.py), so the one assignment
+    _assigned_value finds is the value. Review of 54a1dae (H2, scalar half) and of 3f10839 (B1): `$q='C:/x'; set q
+    '<install>'; $d="$q/Data"; Move-Item -LiteralPath $d ...` (also `sv`, `tee -Var q`) rewrites a variable without
+    spelling `$q =`, and reading the source through the text guess lifted the unresolved-move refusal. The count is
+    PowerShell's only: `set q` writes without spelling `$q =`, while bash's hidden writers (read, printf -v, declare,
+    ...) are poison, and its over-count (`echo "ROOT=$ROOT"`) would only lose the precise S-DEL-INSTALL name."""
+    from . import assign
+    if assign.poisoned(command, dialect):
+        return None
+    counts = assign.write_counts(assign.normalize(command)) if dialect == "powershell" else None
     for _ in range(3):
+        names = [m.group(1) or m.group(2) for m in _VAR_REF.finditer(word)]
+        if counts is not None and any(counts.get(n.lower(), 0) != 1 for n in names):
+            return None
+        new = _VAR_REF.sub(lambda m: _assigned_value(m.group(1) or m.group(2), command) or m.group(0), word)
+        if new == word:
+            break
+        word = new
+    return word
+
+
+def _expand_unhidden(word: str, command: str) -> Optional[str]:
+    """The word with each variable the command itself assigns one value replaced by that text, three levels deep
+    (`B="$P/.claude/backups"`, `P="C:/Game"`), for a bash move DESTINATION: a pricing aid (final review B-I1: every
+    newly denied move into the install's own backups used such a variable), not a proof of the value. None when a
+    variable met at any level may be written by a form the text guess cannot follow (assign.bash_hidden_writes: `read
+    D`, `printf -v D`, `declare -n D`, `D+=x`, `for D in`, ...). 4.3.2 item 5: `D=<install>/x; read D; mv
+    <install>/a "$D/"` had its destination guessed inside the install, so a move OUT of it read as a move within it."""
+    from . import assign
+    hidden = assign.bash_hidden_writes(command)
+    for _ in range(3):
+        if any((m.group(1) or m.group(2)).lower() in hidden or assign.ANY_NAME in hidden
+               for m in _VAR_REF.finditer(word)):
+            return None
         new = _VAR_REF.sub(lambda m: _assigned_value(m.group(1) or m.group(2), command) or m.group(0), word)
         if new == word:
             break
@@ -934,8 +971,17 @@ def _expand_assigned(word: str, command: str) -> str:
 
 def _landing(e, word: str, command: str, cwd: str, env) -> Optional[str]:
     """Where an unresolved move word most likely points: its same-command assignments expanded, else the literal folder
-    before its first expansion (`Data/textures/$f` lands in Data/textures). None when neither resolves."""
-    x = _expand_assigned(word, command)
+    before its first expansion (`Data/textures/$f` lands in Data/textures). None when neither resolves. Review of
+    3f10839 (B1): a variable that is not certainly its one assignment is not expanded (_expand_certain), or a
+    destination rewritten by `set`/`sv`/`tee -Var` could pass for one inside the install. PowerShell only: priced on
+    47,332 real Bash commands, the poison check alone newly refused 6 ordinary moves (a function or a dot-source in the
+    same command), and bash's writers that skip `N=` are those poison forms, not a `set`. Bash instead drops the guess
+    only for the names those forms may write (_expand_unhidden, 4.3.2)."""
+    if e.dialect == "powershell":
+        x = _expand_certain(word, command, e.dialect)
+    else:
+        x = _expand_unhidden(word, command)
+    x = word if x is None else x
     a = targets.resolve_operand(e, x, cwd, env) if x != word else None
     if a is None:
         pre = re.split(r"[$%`]", x, maxsplit=1)[0]
@@ -996,7 +1042,20 @@ def scan(command: str, parsed, roots, cwd: str = "", env: Optional[Mapping[str, 
                     return True
         return False
 
+    literal_moves = {id(original): literal for original, literal in
+                     getattr(parsed, "literal_move_splats", ())} if parsed.ok else {}
     for i, e in enumerate(parsed.execs):
+        literal_move = literal_moves.get(id(e))
+        if literal_move is not None:
+            # Only the proven incoming move uses its explicit spelling in this scan. The original remains
+            # visible to all other rules and still participates in the pipeline context.
+            words = dict(zip(literal_move.argv[::2], literal_move.argv[1::2]))
+            source = targets.resolve_operand(literal_move, words["-LiteralPath"], cwd, env)
+            dest = targets.resolve_operand(literal_move, words["-Destination"], cwd, env)
+            if (source is not None and dest is not None and not place(source)[0]
+                    and not targets.covers_protected(place(source)[1], roots)
+                    and targets.zone(place(dest)[1], roots) in RULE_OF):
+                continue
         if is_opaque(e):
             opaque = True
         e = substituted(e)
@@ -1040,8 +1099,9 @@ def scan(command: str, parsed, roots, cwd: str = "", env: Optional[Mapping[str, 
                     d = _landing(e, dst, command, cwd, env)
                 dz = targets.zone(place(d)[1], roots) if d is not None else ""
                 a = None if src is UNRESOLVED else targets.resolve_operand(e, src, cwd, env)
-                if a is None and src is not UNRESOLVED and _expand_assigned(src, command) != src:
-                    a = targets.resolve_operand(e, _expand_assigned(src, command), cwd, env)
+                x = _expand_certain(src, command, e.dialect) if a is None and src is not UNRESOLVED else None
+                if x is not None and x != src:
+                    a = targets.resolve_operand(e, x, cwd, env)
                 if a is None:
                     if dz in RULE_OF:
                         continue
@@ -1139,7 +1199,7 @@ def scan(command: str, parsed, roots, cwd: str = "", env: Optional[Mapping[str, 
         return Scan(unresolved_reach, relative)
     if unknown_dir:
         return Scan(unknown_dir, relative)
-    if unresolved_any and names_root(command, roots, has):
+    if unresolved_any and (names_root(command, roots, has) or _built_names_root(command, roots, has)):
         return Scan(Hit("S-DEL-UNRESOLVED", ""), relative)
     # (c1) also when the text names no root but the command RUNS in one: an unparsed `rm -rf Data` from the install.
     if not parsed.ok and has(DESTROYER, command) and (
@@ -1148,6 +1208,13 @@ def scan(command: str, parsed, roots, cwd: str = "", env: Optional[Mapping[str, 
     if opaque and any(_loose_hit(e, roots, has) for e in parsed.execs):
         return Scan(Hit("S-DEL-FALLBACK", ""), relative)
     return Scan(None, relative)
+
+
+def _built_names_root(command: str, roots, has) -> bool:
+    """4.3.2 item 9: a protected path built in pieces (`$t='C:\\x\\Sky'; $t+='rim VR'`, bash `t+=`, `t="$t/x"`) is
+    named by some value the variable may hold (assign.append_readings), with string concatenations joined."""
+    from . import assign, writes
+    return any(names_root(v, roots, has) for r in assign.append_readings(command) for v in writes.text_variants(r))
 
 
 def _loose_hit(e, roots, has) -> bool:

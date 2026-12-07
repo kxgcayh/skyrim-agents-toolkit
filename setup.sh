@@ -6,7 +6,7 @@
 #
 # Usage: bash setup.sh [--agent claude|codex|all|auto|generic|opencode] [--game <dir>] [--lock] [--save-lock|--no-save-lock] [--with-surfer] [--refresh-docs] [--workspace <dir>|--no-workspace]
 #   --agent auto    (the default) every agent found on PATH; when none is found, all of them
-#   --agent claude  Claude Code only      --agent codex  Codex only (Windows only)
+#   --agent claude  Claude Code only      --agent codex  Codex only (Windows and macOS)
 #   --agent all     every named adapter (`both` is accepted as another name for it)
 #   --agent generic portable instructions only; --agent opencode OpenCode V1 plugin files
 #   --lock          also apply the Layer 2 read-only lock to the vanilla masters and archives.
@@ -30,9 +30,9 @@ set -e
 # An unknown option or --agent value is a usage error (exit 2) and nothing is touched.
 usage() {
     echo "usage: bash setup.sh [--agent claude|codex|all|auto|generic|opencode] [--game <dir>] [--lock] [--save-lock|--no-save-lock] [--with-surfer] [--refresh-docs] [--workspace <dir>|--no-workspace]"
-    echo "  --agent auto    the default: every agent found on PATH (claude, codex); all of them when none is found"
+    echo "  --agent auto    the default: every agent found on PATH (claude, codex, opencode); all of them when none is found"
     echo "  --agent claude  configure Claude Code only"
-    echo "  --agent codex   configure Codex only (Windows only)"
+    echo "  --agent codex   configure Codex only (Windows and macOS)"
     echo "  --agent generic configure the neutral instructions/runtime; host interception must be supplied"
     echo "  --agent opencode configure the OpenCode V1 CLI target (running-host blocking unqualified)"
     echo "  --agent all     configure both (\`both\` means the same)"
@@ -164,8 +164,8 @@ fi
 
 # --- Which agents this run configures --------------------------------------------------------------------
 # auto = every agent found on PATH. When none is found: all of them -- an agent installed later, or installed
-# but not on this shell's PATH, must not find the folder unconfigured. Codex is never an auto candidate off
-# Windows (unsupported there); asking for it by name off Windows is refused here, before anything is written.
+# but not on this shell's PATH, must not find the folder unconfigured. Codex is an auto candidate on Windows
+# and macOS. Asking for it by name on other hosts is refused before anything is written.
 AGENTS_FOUND=""
 if [ "$AGENT_ARG" = "auto" ]; then
     which claude >/dev/null 2>&1 && AGENTS_FOUND="claude"
@@ -190,7 +190,7 @@ case "$AGENT_SEL" in
 esac
 if [ "$AGENT_SEL" = "codex" ] && [ -z "$CODEX_WIN" ] && [ -z "$CODEX_POSIX" ]; then
     echo "setup.sh: --agent codex: the toolkit's Codex support is Windows and macOS only (Codex on Linux or WSL is" >&2
-    echo "not supported), and this folder is not a Windows path ($TOOLKIT_ROOT_WIN). Nothing was changed." >&2
+    echo "not supported). Nothing was changed." >&2
     echo "Use --agent claude here." >&2
     exit 3
 fi
@@ -246,9 +246,14 @@ if [ ! -f "$GAME_DIR/SkyrimVR.exe" ] && [ ! -f "$GAME_DIR/SkyrimSE.exe" ]; then
     fi
     echo "This script should be run from your Skyrim installation folder."
     echo ""
-    echo "Are you sure this is the right directory?"
-    read -p "Continue anyway? (y/n) " CONTINUE
-    [ "$CONTINUE" != "y" ] && [ "$CONTINUE" != "Y" ] && exit 1
+    if [ -t 0 ]; then
+        echo "Are you sure this is the right directory?"
+        read -p "Continue anyway? (y/n) " CONTINUE
+        [ "$CONTINUE" != "y" ] && [ "$CONTINUE" != "Y" ] && exit 1
+    else
+        echo "No terminal to ask on, so setup stops here. Run it from your Skyrim folder." >&2
+        exit 1
+    fi
 fi
 
 # --- Verify toolkit files are present ---
@@ -862,7 +867,7 @@ done
 # UTF-8 interpreter/Bash paths just inserted above, including non-ASCII names.
 if [ -f "$TOOLKIT_DIR/.codex/hooks/skyguard-entry.ps1" ] && [ -n "$PY_FOUND" ]; then
     if ! MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' $PY_FOUND -B \
-        "$PY_ROOT/tools/skyguard/upgrade_render.py" encode-powershell \
+        "$PY_ROOT/tools/skyguard/guard_hash.py" encode-powershell \
         "$PY_ROOT/.codex/hooks/skyguard-entry.ps1"; then
         echo "  NOT CONFIGURED: PowerShell hook encoding failed; repair it before approving the hooks."
         exit 1
@@ -1138,6 +1143,7 @@ else
     fi
 fi
 
+
 # --- Create the workspace (docs/workspace.md) ---
 # Only what is missing, from agent/workspace/: an existing file is never overwritten, so a workspace you already use is
 # left as it is. toolkit.env is the one file rewritten (it records where THIS toolkit is, and the toolkit may have moved).
@@ -1214,7 +1220,7 @@ if [ -z "$DO_CODEX" ]; then
     elif [ -f "$CODEX_DEFS" ] && ! grep -q '{{CODEX_ROOT' "$CODEX_DEFS"; then
         CODEX_STATE="elsewhere"
     fi
-    echo "Codex hooks (.codex/hooks.json): not configured by this run (--agent $AGENT_SEL) -- left as they are."
+    echo "Codex hooks (.codex/hooks.json): not configured by this run (agents: $AGENT_SEL) -- left as they are."
 else
 echo "Configuring the Codex hooks (.codex/hooks.json)..."
 # A leftover from an interrupted run is never taken for the result: the renderer writes a fresh one.
@@ -1224,7 +1230,8 @@ if [ ! -f "$CODEX_DEFS" ]; then
 elif grep -q '{{CODEX_ROOT' "$CODEX_DEFS"; then
     if [ -n "$CODEX_POSIX" ]; then
         CODEX_BASH=$(command -v bash)
-        if CODEX_ERR=$(python3 "$TOOLKIT_DIR/tools/codex-posix-setup.py" --python "${PYTHON_PATH:-$(command -v python3)}" --bash "$CODEX_BASH" --apply 2>&1); then
+        CODEX_PYTHON="${PYTHON_PATH:-$(command -v python3)}"
+        if CODEX_ERR=$("$CODEX_PYTHON" "$TOOLKIT_DIR/tools/codex-posix-setup.py" --python "$CODEX_PYTHON" --bash "$CODEX_BASH" --apply 2>&1); then
             CODEX_STATE="configured"
             echo "  Configured: .codex/hooks.json for macOS (bash $CODEX_BASH, root $TOOLKIT_DIR)"
             echo "  Tip: git update-index --skip-worktree .codex/hooks.json .codex/hooks/skyguard-entry.sh keeps these local paths out of commits."
@@ -1297,18 +1304,15 @@ if [ -f "$TOOLKIT_DIR/.githooks/pre-commit" ] && git -C "$TOOLKIT_DIR" rev-parse
 fi
 
 # --- Render the Antigravity hooks (.agents/hooks.json) from its template ---
-# Antigravity resolves a relative hook command against .agents/ and expands only ~, so the command needs an
-# absolute path; the rendered file is machine-local and gitignored. A root holding " \ or a newline would
-# break the JSON, so it is refused (a hook that cannot start lets every command RUN).
 if [ -f "$TOOLKIT_DIR/.agents/hooks.json.template" ]; then
     echo ""
-    case "$TOOLKIT_DIR" in
-        *'"'*|*'\'*|*$'\n'*) echo "  !! .agents/hooks.json NOT rendered: the toolkit path holds a quote, backslash or newline." ;;
-        *) AGY_ROOT_ESC=$(printf '%s' "$TOOLKIT_DIR" | sed -e 's/[\\|&]/\\&/g')
-           sed "s|{{TOOLKIT_ROOT}}|$AGY_ROOT_ESC|g" "$TOOLKIT_DIR/.agents/hooks.json.template" > "$TOOLKIT_DIR/.agents/hooks.json.new" \
-               && mv -f "$TOOLKIT_DIR/.agents/hooks.json.new" "$TOOLKIT_DIR/.agents/hooks.json"
-           echo "Rendered .agents/hooks.json for $TOOLKIT_DIR" ;;
-    esac
+    if [ -z "$PY_FOUND" ]; then
+        echo "  !! .agents/hooks.json NOT rendered: Python 3.10+ is required."
+    elif MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' $PY_FOUND -B "$PY_ROOT/.agents/hooks/agy-guard.py" --render; then
+        echo "Rendered .agents/hooks.json for $TOOLKIT_DIR"
+    else
+        echo "  !! .agents/hooks.json NOT rendered: correct the error above and re-run setup."
+    fi
 fi
 
 # --- Configure CLAUDE.md and AGENTS.md (replace path placeholders) ---
@@ -1328,7 +1332,7 @@ case "$DOC" in
 esac
 echo ""
 if [ -z "$DOC_ON" ]; then
-    echo "$DOC: not configured by this run (--agent $AGENT_SEL) -- left as it is."
+    echo "$DOC: not configured by this run (agents: $AGENT_SEL) -- left as it is."
     continue
 fi
 echo "Configuring $DOC..."
@@ -1689,7 +1693,7 @@ if [ "$CLAUDE_STATE" = "incomplete" ]; then
 elif [ "$CLAUDE_STATE" = "configured" ]; then
     echo "  Claude Code: CONFIGURED -- CLAUDE.md has your paths; its configured hooks judge recognized calls once loaded."
 else
-    echo "  Claude Code: NOT CONFIGURED -- CLAUDE.md has no paths filled in (this run: --agent $AGENT_SEL)."
+    echo "  Claude Code: NOT CONFIGURED -- CLAUDE.md has no paths filled in (this run's agents: $AGENT_SEL)."
     echo "               Its hook scripts use the interpreter above; coverage needs loaded hooks. To set it up: bash setup.sh --agent claude"
 fi
 case "$CODEX_STATE/$AGENTS_DOC_STATE" in
@@ -1780,18 +1784,24 @@ echo "  nexusmods-surfer -- reads nexusmods.com pages (description, permissions,
 echo "                  PRIVATE repo: contact the maintainer (GitHub: kxgcayh) for access, then"
 echo "                  bash setup.sh --with-surfer   (steps in docs/installing-tools.md)"
 echo "  cosave-info  -- read-only SKSE .skse co-save survey (bundled): bash tools/cosave-cli.sh <save.skse>"
-echo "  DevBench     -- LIVE in-game inspect/console/Papyrus while you play:"
-echo "                  Nexus mod 181326 (alandtse). This one is a MOD, not a tools/ utility --"
-echo "                  install it with your mod manager (Vortex/MO2), not by hand into Data/."
-echo "                  Needs DevBench 1.11.0+; recorded API/docs reference: 1.28.0 (2026-10-11)."
-echo "                  Update the VR Address Library FIRST (0.279.0 is the newest seen):"
-echo "                  DevBench 1.19+ is built on CommonLibSSE-NG 8.3.0. Reference dates do not recommend an upgrade."
-echo "                  dev-only, no gameplay change, no save data. Drive it via tools/devbench-cli.sh"
-echo "                  (bundled wrapper). Lets your agent test its own fixes in the running game instead"
-echo "                  of asking you to launch, trigger, and report back."
+echo "Recommended companions -- MODS, installed with your mod manager (Vortex/MO2), never by hand into Data/."
+echo "All optional; each lets your agent see more of the running game instead of asking you to report back."
+echo "  DevBench     -- LIVE in-game inspect/console/Papyrus while you play (SE, AE and VR): Nexus mod 181326"
+echo "                  (alandtse). Dev-only, no gameplay change, no save data. Update your runtime's Address"
+echo "                  Library first. The bundled wrapper (tools/devbench-cli.sh) needs 1.11.0+; What's here's"
+echo "                  ToolkitProbe needs 1.35+. Newer releases are fine."
+echo "  ToolkitProbe -- optional SKSE plugin for tools/whats-here.py (what you look at, what is near you, what keeps"
+echo "                  happening to your character). ToolkitProbe.zip is attached to each toolkit release;"
+echo "                  needs DevBench. Live-tested on VR; SE/AE experimental. docs/whats-here.md"
+echo "  SkyLink      -- optional game bridge an agent can read equipment and inventory through (VR: Nexus 195413;"
+echo "                  SE/AE: Nexus 175682). What's here uses it for gear context when it is already connected."
+echo "                  SE/AE 1.5+ can also install, clean and sort plugins; the guard refuses those tools."
+echo "  What Am I Looking At -- SE/AE only (Nexus 199906): crosshair pick for flat Skyrim, a complement on runtimes"
+echo "                  where ToolkitProbe is still experimental."
 echo ""
-echo "  House Carl   -- optional record queries and validated plugin authoring for both agents."
-echo "                  Separate setup: docs/housecarl.md (pinned backend, private environment, explicit order authority)."
+echo "  House Carl   -- optional record queries and validated plugin authoring for both agents (offline,"
+echo "                  no game needed). Separate setup: docs/housecarl.md (pinned backend, private environment,"
+echo "                  explicit order authority)."
 echo ""
 if [ -n "$SETUP_PROBLEMS" ]; then
     echo "Setup did NOT finish: fix what is listed under Setup INCOMPLETE above, then run bash setup.sh again."

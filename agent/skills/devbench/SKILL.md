@@ -79,6 +79,7 @@ control the game through DevBench only. `run` owns the whole session: it points 
 SteamVR's null driver (OpenComposite's `openvr_api.dll` swapped for SteamVR's; `--park` also sets
 OpenComposite's SKSE plugins aside), starts SteamVR and the game, waits until DevBench answers for the
 owned game at the main menu, then BLOCKS until the game exits and attempts restoration in `finally`.
+Default setup also backs up existing Devkit controls, sets `mouse_enabled 0` for the session and restores the original file on exit/failure. Launch refuses unsafe or missing recorded controls before spawning.
 Detach it so you can keep working. An ownership or placement refusal keeps headless files and session evidence for inspection;
 observed SteamVR also blocks restoration until the user closes it. `background` needs the user's Steam client already open (it stays
 theirs); Steam is never owned or closed. End a session early with `bash tools/vr-headless.sh stop`
@@ -188,6 +189,12 @@ not a hang) · **hung** (frame frozen *and* `pendingTasks` piling up while `last
 `pid`/`exe`/`vr`, so if you have two Skyrims open you catch a wrong-port misattach in one call instead
 of chasing phantom results. On older DevBench the wrapper falls back to the legacy frame diff and says
 so. MCP clients get the same signal as `inspect kind=health`.
+
+**Live Skyrim VR with menus open.** Use DevBench REST first. Its `blockedBy` field reports open
+menus. Check the exact operation, response, and resulting game state before asking the user to
+unpause. The [verified REST workflow](../../../KNOWLEDGEBASE.md#devbench-with-menus-open) gives
+examples for inspection, console commands, and Papyrus readback. Apply the same approach to other
+live operations and honor the project's safety rules and actual tool refusals.
 
 **Standing practice — automate the test, don't delegate it.** On any in-game problem, ask "how do I
 test this myself instead of asking the user to?" Build a *parameterized* harness (a global Papyrus
