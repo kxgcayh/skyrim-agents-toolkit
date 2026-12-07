@@ -1,5 +1,8 @@
 """Consumer wiring preserves readiness gates and the heavy-job budget."""
 import re
+from pathlib import Path
+import runpy
+import pytest
 import yaml
 from conftest import REPO
 
@@ -44,3 +47,30 @@ def test_build_stages_keep_heavy_concurrency_within_the_runner_budget():
     assert legs <= behavior <= 20, (legs, behavior)
     assert jobs["full-required"]["if"] == "${{ always() }}"
     assert set(jobs["full-required"]["needs"]) == {"behavior","dotnet","resaver-plus","release-build","mutations-total"}
+
+
+def test_fork_contract_checks_the_committed_workflows():
+    jobs = _workflow("ci.yml")["jobs"]
+    assert any(step.get("run") == "python scripts/check_workflow_contract.py"
+               for step in jobs["toolkit"]["steps"])
+    contract = runpy.run_path(str(REPO / "scripts/check_workflow_contract.py"))
+    contract["check_contract"](REPO, "skyrim")
+
+
+@pytest.mark.parametrize(("before", "after", "error"), [
+    ('python: ["3.11", "3.12", "3.13"]', 'python: ["3.11", "3.13"]', "Python matrix changed"),
+    ('python: "3.11", part: mutations', 'python: "3.12", part: mutations', "oldest tested Python"),
+    ("  mutations-total:", "  missing-job:", "full job inventory changed"),
+])
+def test_fork_contract_refuses_lost_coverage(tmp_path, before, after, error):
+    contract = runpy.run_path(str(REPO / "scripts/check_workflow_contract.py"))
+    workflows = Path(".github/workflows")
+    (tmp_path / workflows).mkdir(parents=True)
+    for name in ("ci.yml", "full-qualification.yml"):
+        text = (REPO / workflows / name).read_text(encoding="utf-8")
+        if name == "full-qualification.yml":
+            assert before in text
+            text = text.replace(before, after, 1)
+        (tmp_path / workflows / name).write_text(text, encoding="utf-8")
+    with pytest.raises(contract["ContractError"], match=error):
+        contract["check_contract"](tmp_path, "skyrim")

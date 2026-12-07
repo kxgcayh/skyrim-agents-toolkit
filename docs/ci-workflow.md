@@ -2,8 +2,10 @@
 
 > For a development clone: `tests/` and `scripts/prepush-gate.py` are not in the release zip.
 
-CI uses the [core-owned policy](https://github.com/WingedGuardian/modding-agent-harness/blob/50a993ba807d4c1e513cedef19b709fa2cf91ce0/CONTRIBUTING.md),
-pinned independently of the runtime harness revision.
+The fork checks workflow structure with `scripts/check_workflow_contract.py`. Its Skyrim matrix covers
+Python 3.11–3.13, with mutation tests on 3.11. Run the script locally after editing either CI workflow.
+Run classification, job-result verification and reporting use the
+[pinned shared policy](https://github.com/WingedGuardian/modding-agent-harness/blob/50a993ba807d4c1e513cedef19b709fa2cf91ce0/CONTRIBUTING.md).
 
 ## CI gates releases, not local work
 

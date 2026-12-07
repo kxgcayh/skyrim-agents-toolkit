@@ -339,11 +339,9 @@ jobs:
           PY
 
 
-      - uses: WingedGuardian/modding-agent-harness/.github/actions/ci-policy@50a993ba807d4c1e513cedef19b709fa2cf91ce0 # v1 policy API
+      - name: Check the fork's workflow contract
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        with:
-          profile: skyrim
-          mode: contract
+        run: python scripts/check_workflow_contract.py
 
   setup-smoke:
     needs: [policy]
