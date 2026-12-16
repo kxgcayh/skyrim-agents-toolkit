@@ -297,7 +297,11 @@ def _codex(a, raw: str) -> int:
 
         text = charter.prompt(raw.encode("utf-8"), a.project)
         _telemetry(a, Verdict())
-        _emit("SKYGUARD-OK\n" + text)
+        # Codex treats the ledger's opening '[' as JSON. Send the text as structured context.
+        body = json.dumps({"hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit", "additionalContext": text,
+        }}) if text else ""
+        _emit("SKYGUARD-OK\n" + body)
         return 0
 
     if a.role == "post-tool":

@@ -108,6 +108,25 @@ def test_first_prompt_records_the_origin_and_later_prompts_skip_python(tmp_path)
     assert _starts(counter) == 1, "a session with a charter and no ledger started Python"
 
 
+def test_codex_prompt_wraps_bracketed_ledger_in_json(tmp_path):
+    def submit():
+        payload = {"session_id": SID, "hook_event_name": "UserPromptSubmit", "prompt": "next", "cwd": str(tmp_path)}
+        result = subprocess.run(
+            [sys.executable, "-B", str(REPO / "tools/skyguard/run.py"), "codex", "prompt",
+             "--project", str(tmp_path), "--root", str(tmp_path), "--root-win", tmp_path.as_posix()],
+            input=json.dumps(payload).encode(), capture_output=True, timeout=30, check=True)
+        header, _, body = result.stdout.decode().partition("\n")
+        assert header == "SKYGUARD-OK"
+        return body.strip()
+
+    assert submit() == ""
+    ledger.main(["--workspace", str(tmp_path), "--session", SID, "add", "--", 'Check "animations"'])
+    output = json.loads(submit())["hookSpecificOutput"]
+    assert output["hookEventName"] == "UserPromptSubmit"
+    assert output["additionalContext"].startswith("[Ledger open: 1")
+    assert 'Check "animations"' in output["additionalContext"]
+
+
 @needs_bash
 def test_an_open_ledger_row_is_listed_on_every_prompt(tmp_path):
     root = tmp_path / "game"
