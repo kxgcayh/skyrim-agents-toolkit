@@ -350,10 +350,17 @@ def test_watch_text_streams_events_before_capture_ends(endpoint):
     assert 'Sources:' in stdout
 
 
-def test_slow_drip_body_exceeds_total_request_deadline():
+# A slow sender feeds the client one byte about every 10 ms, for at least DRIP_BYTES * 10 ms unless the client hangs up.
+# The client must stop at DRIP_DEADLINE. A deadline that each byte renews ends in the same ObservationError, only after
+# the whole drip, so the elapsed time is what tells them apart. DRIP_LIMIT is seconds away from both outcomes: with a
+# 0.15 s limit, a 0.2 s stall on a loaded Windows runner failed a correct client.
+DRIP_BYTES, DRIP_DEADLINE, DRIP_LIMIT = 800, .25, 4
+
+
+def assert_drip_is_cut_off(at_once, dripped):
     import socket
-    sys.path.insert(0, str(CLI.parent))
     from whats_here.transport import Client, ObservationError
+    assert len(dripped) >= DRIP_BYTES
     listener = socket.socket()
     listener.bind(('127.0.0.1', 0))
     listener.listen()
@@ -361,26 +368,32 @@ def test_slow_drip_body_exceeds_total_request_deadline():
         peer, _ = listener.accept()
         with peer:
             peer.recv(4096)
-            peer.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n')
-            for byte in b'{"a":1}':
-                try: peer.sendall(bytes([byte]))
-                except OSError: break
-                time.sleep(.03)
-    worker = threading.Thread(target=serve)
+            try:
+                peer.sendall(at_once)
+                for byte in dripped:
+                    peer.sendall(bytes([byte]))
+                    time.sleep(.01)
+            except OSError:
+                pass  # the client hung up
+    worker = threading.Thread(target=serve, daemon=True)
     worker.start()
-    client = object.__new__(Client)
-    client.port, client.timeout = listener.getsockname()[1], .05
-    import urllib.request
-    client.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     # Constructor bypass isolates this real transport request from unrelated identity checks.
+    client = object.__new__(Client)
+    client.port, client.timeout = listener.getsockname()[1], DRIP_DEADLINE
     started = time.monotonic()
     try:
         with pytest.raises(ObservationError): client.request('/api/health')
-        assert time.monotonic() - started < .15
+        elapsed = time.monotonic() - started
     finally:
-        worker.join(timeout=1)
+        worker.join(timeout=60)
         listener.close()
     assert not worker.is_alive()
+    assert DRIP_DEADLINE / 2 < elapsed < DRIP_LIMIT  # not refused at once, and not after the whole drip
+
+
+def test_slow_drip_body_exceeds_total_request_deadline():
+    body = json.dumps({'a': 'x' * DRIP_BYTES}).encode()
+    assert_drip_is_cut_off(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n' % len(body), body)
 
 
 def test_distant_candidate_and_forms_models_reach_gateway(endpoint):
@@ -443,32 +456,8 @@ def test_text_labels_native_only_origin_candidates(endpoint):
 
 
 def test_slow_drip_headers_exceed_total_request_deadline():
-    import socket
-    sys.path.insert(0, str(CLI.parent))
-    from whats_here.transport import Client, ObservationError
-    listener = socket.socket()
-    listener.bind(('127.0.0.1', 0))
-    listener.listen()
-    def serve():
-        peer, _ = listener.accept()
-        with peer:
-            peer.recv(4096)
-            for byte in b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}':
-                try: peer.sendall(bytes([byte]))
-                except OSError: break
-                time.sleep(.01)
-    worker = threading.Thread(target=serve)
-    worker.start()
-    client = object.__new__(Client)
-    client.port, client.timeout = listener.getsockname()[1], .05
-    started = time.monotonic()
-    try:
-        with pytest.raises(ObservationError): client.request('/api/health')
-        assert time.monotonic() - started < .15
-    finally:
-        worker.join(timeout=1)
-        listener.close()
-    assert not worker.is_alive()
+    padding = b'x' * DRIP_BYTES
+    assert_drip_is_cut_off(b'', b'HTTP/1.1 200 OK\r\nX-Padding: ' + padding + b'\r\nContent-Length: 2\r\n\r\n{}')
 
 
 def test_os_executable_query_returns_this_process_image():
