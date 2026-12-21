@@ -725,6 +725,51 @@ Found across the ports above (2026-10-27 to 2026-11-03); each one cost a failed 
   an unpacked copy. The 1.7.104 executable is readable. For hardcoded-RVA plugins, map Format 2 (1.6.1170) offset -> ID ->
   Format 5 (1.7.104) offset; Format 5 is `uint32 rva[id]` from file offset 96.
 
+## 22. Auto Physics Reset 1.3 (Nexus 174098, Smooth), `AutoPhysicsReset.dll`
+
+**Measured statically 2026-12-14, not yet run in game.** Files: `<workspace>/mods/AutoPhysicsReset-1.7.104-Patcher/`.
+
+- Symptom: `AutoPhysicsReset.log` ends with `[critical] [ID.h:219] failed to open address library file`; the SKSE 2.3.1
+  gate passes unpatched. Phase 2, then phase 3A.
+- Fix: `binary-patcher-guide.md` 2.1 (`0F 95` to `0F 92`, pattern at file `0x1D1FE`) and 2.2 (`versionlib-` to
+  `versionl2b-`, string at `0x8B0A8`). Two bytes. SHA-256 `7fce7101...d605` to `4c22a04d...81c8`.
+- Hook map, checked against the 1.7.104 exe: one `write_vfunc`, `PlayerCharacter` vtable (SE 261916 / AE 208040,
+  RVA `0x19296C0`, RTTI `.?AVPlayerCharacter@@`) entry `0xAD` (`Update`); one call, `RE::DebugNotification`
+  (SE 52050 / AE 52933, RVA `0x991A30`); one version switch, field offset `0xE8` from 1.6.629 on. How the hook was
+  found without source: follow the `VirtualProtect` import to `REL::safe_write`, then its single caller.
+- Trap: read the `RelocationID` struct as u64 fields `{SE, AE, VR}` and convert hex carefully (`0xCEC5` is 52933);
+  a misread ID (52869) resolves to an unrelated 3-instruction vtable-setter stub.
+
+## 23. Inverse Kinematics - Feet of Skyrim 6.0 (Nexus 184979), `FeetOfSkyrim.dll`
+
+**Measured statically 2026-12-14, not yet run in game.** Files: `<workspace>/mods/FeetOfSkyrim-1.7.104-Patcher/`
+(patcher with a `--check` pass that resolves every hook site on the exe).
+
+- Symptom: `FeetOfSkyrim.log` ends with `[C] failed to open address library file`. Phases 2, 3A and 3B: the two
+  standard byte patches (pattern at `0x1BCD5`, path at `0xD0D68`) are not enough.
+- Hook drift: five 5-byte call hooks at Address Library function + per-runtime offset. On 1.7.104 the AE offsets of
+  four land mid-instruction or on a `ret`; the **SE** offsets land on calls whose targets agree by hook group
+  (IDs 43693 +0x194 and 40846 +0xC4 both call `0x140AD4260`; 59458 +0x62, 63581 +0x2D6 and +0x43F all call
+  `0x140AD2300`). Fix: rewrite the AE immediates to the SE values (`0x160`->`0x194`, `0xCF`->`0xC4`,
+  `0x316`->`0x2D6`, `0x4AE`->`0x43F`). SHA-256 `b09accd9...619f` to `d959a9d2...8f1e`.
+- Lesson: on 1.7.104 some functions keep the SE instruction layout, so when an AE offset misses, try the plugin's own
+  SE offset first and accept it only if the call targets match across hooks that share a replacement function.
+- Finding the hooks without source: `VirtualProtect` import -> `REL::safe_write` -> `write_call` -> the one installer
+  called from `SKSEPlugin_Load`; each hook reads the runtime byte at `Module + 0x118` (1 SE, 2 AE, 4 VR) to pick its
+  offset. The same selector elsewhere in the DLL picks struct offsets that differ only on VR: leave those.
+
+## 24. Container Item Distributor 2.1.3 (Nexus 99486), `ContainerItemDistributor.dll`
+
+**Measured statically 2026-12-14, not yet run in game.** Files: `<workspace>/mods/ContainerItemDistributor-1.7.104-Patcher/`.
+
+- Symptom: `skse64.log`: `must be recompiled for new address library` (phase 1), so it never reaches phases 2 and 3A,
+  which are also present. Fix: all three standard patches, 3 bytes: `versionIndependenceEx` `01` -> `03` at file
+  `0x9BFD4` (struct at `0x9BCD0`, layout as `skse-internals.md` 7.1), `0F 95` -> `0F 92` (pattern `0x25D15`),
+  `versionlib-` -> `versionl2b-` (`0x87360`). SHA-256 `24097362...73f4` to `270869ca...202b`.
+- Hooks: three `write_vfunc` on `TESObjectREFR` (SE 235511 / AE 190259, 1.7.104 RVA `0x18277C0`, RTTI checked),
+  entries `0x0E`, `0x6A`, `0x8A`. All 9 Address Library lookups in the DLL serve these installers, so no hook drift.
+- Open risk: QJO (section 7) passed the same three patches and still failed in `SKSE::Init` under CrossOver.
+
 ## Sources
 
 - The maintainer's AE 1.7.104 engineering notes (a separate, now retired workspace): the source of every entry above.
