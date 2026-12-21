@@ -177,7 +177,11 @@ def test_repo_is_in_sync():
 
 
 def test_every_real_skill_keeps_frontmatter_first():
-    for f in sorted((REPO / ".claude" / "skills").glob("*/SKILL.md")):
+    # Named from the sources: a contributor's own skill beside the generated ones carries no header.
+    names = sorted(p.parent.name for p in (REPO / "agent" / "skills").glob("*/SKILL.md"))
+    assert names
+    for name in names:
+        f = REPO / ".claude" / "skills" / name / "SKILL.md"
         text = f.read_text(encoding="utf-8")
         assert text.startswith("---\n"), f
         fm_end = text.index("\n---\n", 3) + len("\n---\n")
