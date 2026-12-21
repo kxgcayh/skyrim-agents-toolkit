@@ -157,6 +157,27 @@ set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE "<path>/clang-cl-msvc.cmake")
 - **Workaround:** `extern/openvr` is a gitlink (mode `160000`). If you copy its headers from another cache, delete the
   copied `.git` inside it (`rm -rf extern/openvr/.git`), or the parent repo reports the submodule as dirty.
 
+### F. vcpkg does not treat the cross triplet as Windows
+
+- **Symptom:** a port is refused as unsupported on `x64-windows-cross`; `brotli` fails because its tools end in `.exe`;
+  `directxtex` builds without its Direct3D 11 part.
+- **Fix:** pass `--allow-unsupported`. Give `brotli` an overlay port (`--overlay-ports=<path>/ports`) that installs no
+  tools. Add `DirectXTexD3D11.obj` to the DirectXTex library by hand if the mod uses it.
+
+### G. CMake links for ARM64
+
+- **Symptom:** the link step runs with `/machine:ARM64`.
+- **Cause:** compiler detection reads `CXXFLAGS`, not the toolchain's `CMAKE_CXX_FLAGS_INIT`, and falls back to the host.
+- **Fix:** export `CXXFLAGS` with `--target=x86_64-pc-windows-msvc` as well. Do not pass `-DCMAKE_CXX_FLAGS`: it replaces
+  the toolchain's flags.
+
+### H. An undefined symbol that MSVC links
+
+- **Symptom:** `lld-link` reports a virtual function as undefined, for example
+  `mapData->locationName.GetFullName()` on a member held by value.
+- **Cause:** clang knows the exact type there and calls the function directly instead of through the vtable.
+- **Fix:** call it through a pointer in a small helper that hides the exact type.
+
 ## 7. Build and verify
 
 ```bash
