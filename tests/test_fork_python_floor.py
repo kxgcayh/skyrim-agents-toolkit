@@ -22,7 +22,8 @@ PATTERNS = [
     re.compile(r"[<>]=? 3\.10\b"),
     re.compile(r"\b3\.10\|3\.11"),                             # setup.sh's accepted-range case
 ]
-EXEMPT_PREFIXES = ("tools/modding_harness/", "docs/superpowers/", "docs/evidence/", "tests/test_fork_python_floor.py",
+EXEMPT_PREFIXES = ("tools/modding_harness/", "tools/vendor/codehair/",      # vendored, hash-locked bytes
+                   "docs/superpowers/", "docs/evidence/", "tests/test_fork_python_floor.py",
                    "tests/test_cli_python_floor.py")      # simulates a 3.10 interpreter on purpose
 EXEMPT_FILES = {"CHANGELOG.md", ".github/ci-leg.json"}     # ci-leg.json: dated CI measurements
 

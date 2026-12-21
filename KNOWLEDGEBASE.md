@@ -19,7 +19,7 @@ This file is an index. The content lives in `kb/`; open only the file that match
 Sections by file (search a heading with `grep -n '^## ' kb/*.md`):
 
 - `papyrus.md`: Papyrus Scripting; Papyrus Debugging in VR; Papyrus Log cleanup lessons; VM page-policy CTD; recompiled `.pex` loads only at startup; No Papyrus Raycast
-- `vr.md`: VR vs SSE Differences; VR Controller Input Detection; VR Papyrus Confirmed Findings; Havok Units and VR Hit-Detection; Immobilizing in VR; Weapon Manipulation at Runtime
+- `vr.md`: SE / AE / VR Differences; VR Controller Input Detection; VR Papyrus Confirmed Findings; Havok Units and VR Hit-Detection; Immobilizing in VR; Weapon Manipulation at Runtime
 - `esp-xedit.md`: xEdit / xelib / ESP Editing; ESP Creation via Spriggit; `setFormID` master-count trap; `setGamePath` trailing separator; reused vanilla records carry Conditions; two winners (records vs loose files, FaceGen, patch mastering)
 - `tools-and-assets.md`: Save File Analysis; ReSaver CLI; cosave-info; Music System; Orphaned Extended Skeletons CTD; Audio & Tooling; AutoMod BSA needs `bsarch.exe`; NIF Tooling; NIF Validation; CrashLogger `.LOG` and Trainwreck, first moves on a CTD; reading a BSA/plugin header without tools; FOMOD Installers; MO2 `meta.ini` and the Nexus API
 - `environment-and-guards.md`: Hook Candidates; DevBench (SE/AE pause guidance and VR menu measurements); MO2 virtual filesystem, `modlist.txt` order, usvfs 0.5.7.1 listing bug; `sed` and Windows paths; multiple `plugins.txt`; skill `paths:` gating; guard depth; hook timeout economics; verify-release hook floor

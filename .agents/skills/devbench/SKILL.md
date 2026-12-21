@@ -37,7 +37,18 @@ bash tools/devbench-cli.sh fps 5 --gpu                 # fps from the frame coun
 bash tools/devbench-cli.sh quest 0x1607CADF            # IsRunning / IsCompleted / current stage of a quest, by FormID
 bash tools/devbench-cli.sh notify "Test 3 of 5: swing now"   # HUD narration
 bash tools/devbench-cli.sh tool menu '{"action":"accept"}'   # raw: any tool, any JSON
+bash tools/devbench-cli.sh safe                        # is it safe to ACT now? SAFE / UNSAFE: why
 ```
+
+**Writes are gated.** `exec`, `call`, `notify` and `tool` (except `inspect`, `ping`, `capture`) run `safe` first and
+refuse with exit 7 while a load is in progress, frames are not advancing (paused, or a load or save holding the
+main thread), main-thread tasks are queued, any menu is open (Journal, inventory and quick menu included) or the
+player is in a kill move. Exit 7: wait and retry. Exit 1: DevBench did not answer at all, so the game is not running
+with a save loaded; do not retry. Exit 4: DevBench rejected the arguments (400), so a retry will not help; fix the
+call. Pass `--force` right after the command only for a deliberate override (it says so on stderr), for example a
+console or Papyrus write already known to work with that menu open. Reads are never gated.
+The fork's `coc`, `goto`, `cellcycle`, `msgbox`, `waitcall`, `gfx` and `dialogue` commands are not gated: they work at
+the Main Menu, across a load or with a menu open. Run `safe` yourself before one that would act mid-play.
 
 **Hard requirement: the game must be running with DevBench loaded.** Current builds start the
 server at `kPostLoad`, so discovery, menu, `gfx` and keyboard input can work at the Main Menu.
@@ -72,21 +83,63 @@ bash tools/devbench-cli.sh gfx '{"op":"get","menu":"Dialogue Menu","path":"_root
 that snapshot explicit; `submitted` confirms invocation, not completed dialogue or gameplay.
 `gfx` native calls require known argument types; a wrong type can crash the game.
 
-**Headless Skyrim VR (no headset): `bash tools/vr-headless.sh run --desktop <choice> [--park]`.**
+## Game launch approval
+
+The game starts only through the launch queue: Skyrim VR with `vr-headless --queue`, SE/AE with `skyrim-launch.py --queue`. Before every launch or restart you start, in any mode (normal, menu-only, headless, background, probe, smoke, E2E), ask approval for that specific launch and wait. Name the game, mode, desktop/focus impact and test profile/save; for each headless session ask which desktop, never reusing a prior choice. Approval of development, deployment, test plans or batches, resource exemptions, earlier launches and "continue" do not count; no launches inside test scripts. If work delays an approved launch, reconfirm just before it. Without approval, continue offline work.
+
+A retry needs fresh approval, with one exception, a **safe retry**: rerun an approved run at once and report afterwards when it failed fast with no collateral damage (nothing left running, saves verified unchanged, swapped files restored, claims released), its cause is found and fixed, due diligence shows the rerun is safe, and it is the same run (game, runtime, mode, desktop, profile/save). One retry per diagnosed cause, within the same session (its desktop choice stands for that retry only); ask
+again if the cause or state is unclear or anything material changed.
+
+**Every launch goes through the shared launch queue** (`tools/shared_claims.py`), so two sessions, or a Skyrim and
+an X4 session on one machine, never start a game over each other: `bash tools/vr-headless.sh run --desktop <choice>
+--owner <your session name> --queue [--approved-at <when the user approved>]` on Skyrim VR, `python
+tools/skyrim-launch.py run --owner <your session name> --queue [--test-file PATH]... [--game-file PATH]...` on SE/AE
+(it starts skse64_loader.exe, or SkyrimSE.exe with `--vanilla`; the game window opens on the user's desktop and may
+take focus, so say so when asking; DevBench answers on 8920). It waits its turn, claims both
+shared slots for that owner, runs, and releases them afterwards (kept if restoration fails: until `off` succeeds on
+VR, until `shared_claims.py restore --owner NAME` on SE/AE; the run then exits 3).
+To reconfirm a delayed launch, add `--hold`: it stops at the turn with exit 10 and prints the exact next command.
+After the user confirms, run the printed command (VR: `run --desktop <same> --owner <same>` plus `--park`/`--emu` if
+used; SE/AE: `run --owner <same>`) within 30 minutes,
+leaving out `--queue`, `--hold`, `--approved-at`, `--reason`, `--queue-timeout`, `--test-file` and `--game-file`: the
+held turn already carries them. If the user declines, run the `if_declined` commands it printed (restore, then
+release). A slot held by another owner is a live claim:
+never clear it; `python tools/shared_claims.py status` shows who holds it, and `release-stale` frees one only when it
+reports `quiet-releasable`. With a machine pin (one ledger for the whole machine), `run` and `launch` refuse without a
+held turn. A user's own play session hands its turn to the game with `shared_claims.py bind-play --owner NAME --pid
+GAME_PID`, which frees as soon as that game closes.
+**A test's own launcher must list the files it will change** (user ruling 2026-12-08): `shared_claims.enqueue(...,
+files=[absolute paths])`, or `files=[]` when it changes none or keeps its own journal (vr-headless does). The queue
+refuses a test without the list, backs the files up when it grants the turn, and keeps the turn's slots until
+`python tools/shared_claims.py restore --owner NAME` has run after the game closed: it puts the originals back and
+keeps other sessions' edits to the same files. Run `seal --owner NAME` just before starting the game, after staging.
+**Only what the test writes between its turn and the seal is undone:** an edit made before queueing is backed up as
+the original, and one made while the game runs is kept as another session's. From the command line, stage after the
+turn with `--queue --hold`; the seal warns about any listed file still unchanged.
+Files the game itself rewrites during the run that must go back (SkyrimNet settings; never saves) are listed with
+`game_files=[...]` / `--game-file PATH`: they are reset after exit, and the version the run left stays in the journal.
+List only files the game rewrites: until the restore, agents' edits to them are refused (W-/S-GAME-FILE-HELD).
+Drive DevBench through `python tools/devbench_own.py call ...
+--pid <your game>` from any helper that could outlive its run, so it never acts on another session's game. It checks
+only whose game it is, not the load, pause, menu or kill-move state: run `devbench-cli.sh safe` first before a write.
+
+**Headless Skyrim VR (no headset): `bash tools/vr-headless.sh run --desktop <choice> --owner NAME --queue [--park]`.**
 **Before every session ask the user: this desktop (`current`) or a private background desktop
 (`background`)?** Wait for the answer; never reuse the last one. Neither choice may touch their
 mouse, keyboard or window focus, and choosing this desktop does not authorise desktop input:
 control the game through DevBench only. `run` owns the whole session: it points the game at
 SteamVR's null driver (OpenComposite's `openvr_api.dll` swapped for SteamVR's; `--park` also sets
 OpenComposite's SKSE plugins aside), starts SteamVR and the game, waits until DevBench answers for the
-owned game at the main menu, then BLOCKS until the game exits and attempts restoration in `finally`.
-Default setup also backs up existing Devkit controls, sets `mouse_enabled 0` for the session and restores the original file on exit/failure. Launch refuses unsafe or missing recorded controls before spawning.
+owned game at the main menu, then waits for exit and attempts restoration in `finally`. The launcher
+checks the prepared journal and the same queue turn before starting SteamVR and before starting
+Skyrim. Cleanup restores verified test publications and leaves independent edits live.
+Default setup also backs up existing Devkit controls, sets `mouse_enabled 0` for the session and undoes that change on exit/failure, keeping other sessions' edits to the file. Launch refuses unsafe or missing recorded controls before spawning.
 Detach it so you can keep working. An ownership or placement refusal keeps headless files and session evidence for inspection;
 observed SteamVR also blocks restoration until the user closes it. `background` needs the user's Steam client already open (it stays
 theirs); Steam is never owned or closed. End a session early with `bash tools/vr-headless.sh stop`
 (from another shell): it quits only the owned game, and only when DevBench shows it running and
 not loading, then attempts restoration under the same checks. A caller that wraps `run` must start it fully detached. `off` alone
-restores byte-exact only once no owned or observed runtime remains; it is safe to repeat after a crash;
+undoes the test's changes (keeping other sessions' edits) only once no owned or observed runtime remains; it is safe to repeat after a crash;
 `on`/`launch` remain for staging. Before the user plays, check the result itself (the game
 folder's `openvr_api.dll` is the user's normal loader, null-driver forcing is off in SteamVR's
 settings, the user's input plugin is present), not only that it matches the snapshot. **Valid only for pose-independent tests** -- scripts, records,
@@ -94,7 +147,8 @@ console, frame rate. Anything that depends on where the head and hands are (HIGG
 hand collision) needs the real headset. `emu on|off` (Steam closed) swaps in the official SkyrimVR
 Devkit v2.0.1 driver (its hands track) once the user has fetched it (`tools/vr-emu-driver/README.md`:
 pinned, hash-verified download, never shipped); prepare with `on` + `emu on`, then `run` adopts it.
-Skyrim VR only.
+Skyrim VR only (the null driver is OpenVR's). SE/AE needs no headset: `skyrim-launch.py` starts the normal game
+through the queue, with the same file backup and restore, on the user's desktop.
 
 **A headless run must not take over the user's desktop.** The user may be at the same computer: never
 send keystrokes or mouse input to their desktop, and never bring a window to the foreground to drive
@@ -149,9 +203,12 @@ builds fall back to a frame diff). Everything it documents (ports, `POST /api/to
 `/api/health`, `/api/tools`, console exec/capture/read, 400/504 meanings) is unchanged in 1.32.0 per the
 changelog and a diff of the README tool table against 1.28.0 (`console` and `papyrus` identical, `inspect
 kind=health` unchanged, `kind=state` only gains fields); 1.32.0 (2026-10-25) is the newest release this was
-read against; the one behaviour that did change is the Papyrus `call` rule below. **Keep the VR Address Library
-current before updating DevBench:** DevBench 1.19+ is built on CommonLibSSE-NG 8.3.0 and needs a current
-Address Library. The newest VR Address Library seen when this was written is **0.279.0**;
+read against; the one behaviour that did change is the Papyrus `call` rule below. **Keep the Address Library
+for your runtime current before updating DevBench:** DevBench 1.19+ is built on CommonLibSSE-NG 8.3.0 and
+needs a current Address Library. SE 1.5.97 uses `version-1-5-97-0.bin` and AE 1.6+ uses
+`versionlib-<game version>.bin` (e.g. `versionlib-1-7-104-0.bin`), both from "Address Library for SKSE
+Plugins" (Nexus 32444). VR uses "VR Address Library for SKSEVR" (`version-1-4-15-0.csv`).
+The newest VR Address Library seen when this was written is **0.279.0**;
 a stale Address Library is the usual reason an SKSE plugin fails to load.
 **Console capture:** 1.19 fixed capture when the output buffer is empty (#96) and 1.24 changed how
 console output is captured (#117). 1.28 (#130) makes `console exec` with `capture:true` return the

@@ -634,6 +634,26 @@ elif [ -d "$DOCUMENTS_DIR/My Games/Skyrim VR" ] && [ ! -d "$DOCUMENTS_DIR/My Gam
 else
     SKYRIM_FOLDER="Skyrim Special Edition"
 fi
+# The GOG and Epic builds of SE/AE write their settings, saves and load order under their own names (SKSE64's
+# SAVE_FOLDER_NAME, skse64_common/skse_version.h). Their install folders carry store files (GOG: goggame-*.info and
+# Galaxy64.dll; Epic: EOSSDK-Win64-Shipping.dll); without one, a store-named folder that exists while the Steam one
+# does not decides (parity audit 2026-12-09: the load-order tools read the Steam folder that does not exist).
+if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition" ]; then
+    if [ -f "$GAME_DIR/steam_api64.dll" ]; then
+        :   # a Steam build: a stray GOG/Epic file copied in by a mod or a list does not make it one
+    elif compgen -G "$GAME_DIR/goggame-*.info" >/dev/null || [ -f "$GAME_DIR/Galaxy64.dll" ]; then
+        SKYRIM_FOLDER="Skyrim Special Edition GOG"
+    elif [ -f "$GAME_DIR/EOSSDK-Win64-Shipping.dll" ]; then
+        SKYRIM_FOLDER="Skyrim Special Edition EPIC"
+    else
+        for store_folder in "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC"; do
+            if [ -d "$LOCALAPPDATA_DIR/$store_folder" ] && [ ! -d "$LOCALAPPDATA_DIR/Skyrim Special Edition" ]; then
+                SKYRIM_FOLDER="$store_folder"
+                break
+            fi
+        done
+    fi
+fi
 # Set these when the game runs somewhere setup cannot see, e.g. a CrossOver/Wine bottle on macOS (docs/macos-crossover.md).
 CONFIG_DIR="${SKYRIM_CONFIG_DIR:-$DOCUMENTS_DIR/My Games/$SKYRIM_FOLDER}"
 DOCUMENTS_GAME_DIR="$CONFIG_DIR"       # stays here when MO2 profile INIs move CONFIG_DIR: the saves do not move
@@ -908,7 +928,8 @@ PATHS_BAD=""
 # The guard's OWN reader (tools/skyguard/paths.py), run on the files as data -- never by sourcing them -- so what
 # setup checks is what the guard will read. Output is UTF-8 bytes, whatever the console's code page.
 #   skypaths notice   the session-start notice for this install, verbatim (paths.legacy_notice), or nothing
-#   skypaths readback the six values the guard reads from <root>/skyrim-paths.env, one per line (exit 3: malformed)
+#   skypaths readback verifies the extra save folders from stdin and prints the six guard values (exit 3: mismatch)
+#   skypaths save-dirs   the vault's configured extra save-folder assignments, one per line
 #   skypaths legacy   each protected folder the 3.x file still ADDS over the root file, as KEY=value (the reader's
 #                     own union, read_install); nothing printed = it adds nothing. A first line "BROKEN<TAB><text>"
 #                     = the reader cannot read it, or a protected folder in it (paths.LEGACY_BROKEN)
@@ -923,11 +944,25 @@ if mode == "notice":
     lines = [x for x in [paths.legacy_notice(root)] if x]
 elif mode == "readback":
     cfg = paths.read_config(os.path.join(root, paths.PATHS_FILE), {})
-    if cfg.malformed:
+    saved = "\n".join(filter(None, cfg.file.get(paths.SAVE_DIRS_KEY, ()))) + "\n"
+    if cfg.malformed or cfg.invalid_save_dirs or saved.encode("utf-8") != sys.stdin.buffer.read():
         sys.exit(3)
     for k in ("SKYRIM_GAME_ROOT", "SKYRIM_CONFIG_DIR", "SKYRIM_LOADORDER_DIR", "SKYRIM_MO2_MODS",
               "SKYRIM_MO2_OVERWRITE", "SKYGUARD_PYTHON", "SKYRIM_WORKSPACE_DIR"):
         lines.append((cfg.file.get(k) or ("",))[0])
+elif mode == "save-dirs":
+    current, legacy = paths.install_files(root)
+    if current.is_file():
+        cfg = paths.read_config(current, {})
+    else:
+        try:
+            cfg = paths.read_config(legacy, {})
+        except (OSError, UnicodeError):
+            # Setup can create the root file. The legacy-file review below keeps the old file and warns.
+            sys.exit(0)
+    if cfg.invalid_save_dirs:
+        sys.exit(3)
+    lines = [value for value in cfg.file.get(paths.SAVE_DIRS_KEY, ()) if value]
 else:
     cfg = paths.read_install(root, {})
     if getattr(cfg, "legacy_broken", False):
@@ -1077,8 +1112,20 @@ if [ -n "$WANT_NO_WORKSPACE" ] || [ -n "$WORKSPACE_ARG" ]; then
 else
     _keep SKYRIM_WORKSPACE_DIR WORKSPACE_DIR
 fi
+
+# Preserve the vault's extra save folders as data. The root file takes precedence over the old location.
+_save_dirs=""; _save_dirs_ok=1
+if [ -n "$PY_FOUND" ]; then
+    _save_dirs=$(skypaths save-dirs 2>/dev/null) || _save_dirs_ok=""
+elif grep -qs SKYRIM_SAVE_DIRS "$PATHS_ENV" "$PATHS_ENV_3X"; then
+    _save_dirs_ok=""
+fi
+if [ -z "$_save_dirs_ok" ]; then
+    PATHS_BAD=1
+    echo "  !! Could not read the configured SKYRIM_SAVE_DIRS. The previous paths file was kept."
+fi
 # Written beside it, then renamed: a crash never leaves half a file, or an empty one, in place.
-{
+[ -n "$_save_dirs_ok" ] && {
     printf '# Written by setup.sh. Machine-local: not tracked, not shipped.\n'
     printf '# protect-bash.sh reads these to tell YOUR install from a path that merely\n'
     printf '# contains the word "Skyrim" -- a scratchpad, a checkout, a downloaded zip.\n'
@@ -1096,6 +1143,9 @@ fi
     # One line per MO2 profile that keeps its own saves (none on a stock install). Its own key: a shell sourcing this
     # file keeps only the last line of a repeated key, so SKYRIM_CONFIG_DIR stays one value.
     for pd in "${PROFILE_SAVES[@]+"${PROFILE_SAVES[@]}"}"; do printf 'SKYRIM_PROFILE_SAVES=%s\n' "$(sq "$pd")"; done
+    while IFS= read -r save_dirs; do
+        if [ -n "$save_dirs" ]; then printf 'SKYRIM_SAVE_DIRS=%s\n' "$(sq "$save_dirs")"; fi
+    done <<< "$_save_dirs"
     # What setup found, so a re-run can tell a path edited by hand from one it wrote itself.
     printf '%s' "$DETECTED_LINES"
     # The interpreter the hooks were configured with ('' when no Python was found).
@@ -1109,8 +1159,10 @@ fi
 # question, so a path whose `$` had been expanded away passed it and printed success.
 # Read the values back and compare them.
 if [ -z "$PATHS_OK" ]; then
-    rm -f "$PATHS_ENV.new"
-    echo "  WARNING: could not write skyrim-paths.env. The hooks still guard this folder, but not the config directory."
+    if [ -n "$_save_dirs_ok" ]; then
+        rm -f "$PATHS_ENV.new"
+        echo "  WARNING: could not write skyrim-paths.env. The hooks still guard this folder, but not the config directory."
+    fi
 else
     _want=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$GAME_ROOT_WIN" "$CONFIG_DIR" "$LOADORDER_DIR" "$MO2_MODS" \
             "$MO2_OVERWRITE" "$PYTHON_PATH" "$WORKSPACE_DIR")
@@ -1123,7 +1175,7 @@ else
     # guard cannot decode, which makes it refuse every command (T7 review C1). No Python = no hook runs anyway.
     _guard="$_want"; _grc=0
     if [ -n "$PY_FOUND" ]; then
-        _guard=$(skypaths readback 2>/dev/null) && _grc=0 || _grc=$?
+        _guard=$(skypaths readback 2>/dev/null <<< "$_save_dirs") && _grc=0 || _grc=$?
     fi
     if [ "$_want" = "$_got" ] && [ "$_grc" = 0 ] && [ "$_want" = "$_guard" ]; then
         echo "  Wrote: skyrim-paths.env"
@@ -1793,13 +1845,14 @@ echo "                  ToolkitProbe needs 1.35+. Newer releases are fine."
 echo "  ToolkitProbe -- optional SKSE plugin for tools/whats-here.py (what you look at, what is near you, what keeps"
 echo "                  happening to your character). ToolkitProbe.zip is attached to each toolkit release;"
 echo "                  needs DevBench. Live-tested on VR; SE/AE experimental. docs/whats-here.md"
-echo "  SkyLink      -- optional game bridge an agent can read equipment and inventory through (VR: Nexus 195413;"
+echo "  SkyLink      -- live help desk: quests, followers, inventory and equipment reads (VR: Nexus 195413;"
 echo "                  SE/AE: Nexus 175682). What's here uses it for gear context when it is already connected."
 echo "                  SE/AE 1.5+ can also install, clean and sort plugins; the guard refuses those tools."
+echo "                  Registering its server for this folder and turning off its save/load tools: docs/skylink.md."
 echo "  What Am I Looking At -- SE/AE only (Nexus 199906): crosshair pick for flat Skyrim, a complement on runtimes"
 echo "                  where ToolkitProbe is still experimental."
 echo ""
-echo "  House Carl   -- optional record queries and validated plugin authoring for both agents (offline,"
+echo "  House Carl   -- record queries and validated plugin authoring for both agents (offline,"
 echo "                  no game needed). Separate setup: docs/housecarl.md (pinned backend, private environment,"
 echo "                  explicit order authority)."
 echo ""

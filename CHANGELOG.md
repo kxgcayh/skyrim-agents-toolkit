@@ -2,7 +2,25 @@
 
 ## Unreleased
 
-- Shared preservation core pinned to cc0ad89.
+Merged upstream WingedGuardian/skyrim-ai-assistant-toolkit 4.4.2 to 4.5.1 and its ToolkitProbe provenance work (3a3ab197).
+Upstream's own notes: https://github.com/WingedGuardian/skyrim-ai-assistant-toolkit/blob/master/CHANGELOG.md
+
+- **mod-verify (new):** `tools/mod-verify.py` checks a built mod package before you publish it, with CodeHair (CageTV, MIT)
+  vendored at a reviewed commit. The `mod-release-review` skill starts with it.
+- **Launch queue and shared claims (new, Windows only):** `tools/skyrim-launch.py` (SE/AE) and `vr-headless run --queue`
+  take turns through `tools/shared_claims.py`. New guard rules refuse a command that itself starts Skyrim, an SKSE loader or
+  SteamVR, and agent edits to a file a running test holds. Off Windows the user starts the game.
+- **DevBench safety gate:** `devbench-cli.sh` `exec`, `call`, `notify` and `tool` refuse with exit 7 while a load, a pause, a
+  queued main-thread task, an open menu or a kill move makes a write unsafe; `safe` reports the state and `--force` overrides.
+  The fork's `coc`, `goto`, `cellcycle`, `msgbox`, `waitcall`, `gfx` and `dialogue` stay ungated.
+- **New tools and skills:** `tools/game_snapshot.py`, `tools/devbench_own.py`, `tools/resaverhelper.py`, the `quest-doctor`
+  and `port-to-ae` skills, and `docs/skylink.md`.
+- **SE/AE parity:** load-order tools follow the exe in the game folder, setup knows the GOG and Epic folders,
+  `loot_advisor.py` takes `--game-type`, `plugin-check` reports slot limits, `archive-triage` checks SE/AE DLL exports and
+  `crash-triage` reads "Skyrim SSE" dumps.
+- The save vault reads extra folders from `SKYRIM_SAVE_DIRS`, and setup preserves them.
+- Not carried, as before: upstream's self-updater, its `toolkit-update` skill and setup's agent record for updates.
+- Shared preservation core pinned to 931628c.
 - If upgrading from the tagged release, run `/hooks` to re-approve your Codex hooks for the fork's prompt and save checks.
 
 - The Python floor is now 3.11 (tested range 3.11-3.13); setup, the guard launchers and the inventory refuse 3.10. Full qualification drops its 3.10 legs (6 suite legs instead of 8; mutation shards run on 3.11), and libloot wheels build and ship for 3.11-3.13 only (the cp310 wheel is gone). The pinned shared core's opencode plugin still probes 3.10 until the core itself moves. `tests/test_fork_python_floor.py` fails a merge that brings a 3.10 floor back.
@@ -1233,8 +1251,8 @@ examining nothing.
   merely wrong, it was destroyed — measured:
 
   ```
-  supplied  C:\Users\testuser\AppData\Local\Microsoft\WinGet\Links\jq.exe
-  produced  JQ="C:SERS<TAB>ESTUSERAPPDATAocalmicrosoftwingetinksjq.exe"
+  supplied  C:\Users\%USERNAME%\tools\Local\Links\jq.exe
+  produced  JQ="C:SERS%USERNAME%<TAB>OOLSocalinksjq.exe"
   ```
 
   `\U` switched on upper-casing, `\t` became a literal tab, `\L` switched on

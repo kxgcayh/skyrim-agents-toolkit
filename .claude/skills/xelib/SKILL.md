@@ -32,10 +32,10 @@ The DLL is Delphi-compiled. These quirks caused hours of debugging:
    }
    ```
 
-5. **Game mode enum**: gmFNV=0, gmFO3=1, gmTES4=2, gmTES5=3, **gmSSE=4** (use this for Skyrim VR), gmFO4=5
+5. **Game mode enum**: gmFNV=0, gmFO3=1, gmTES4=2, gmTES5=3, **gmSSE=4** (use this for Skyrim SE, AE and VR), gmFO4=5
 
 6. **Platform and registry setup**:
-   - **Windows**: XEditLib reads game path from `HKLM\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition` (the SSE key, not the VR key, because game mode 4 = SSE).
+   - **Windows**: XEditLib reads the game path from `HKLM\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition` (game mode 4 = SSE covers SE, AE and VR, so this is the only key it uses). That key must name the install you are scripting: on SE/AE the store normally sets it; on VR point it at the VR folder. The toolkit's helper scripts also call `xelib.setGamePath(...)` with the game root (see `tools/xelib/loader_diag.js`).
    - **macOS arm64**: xeditlib 1.1.0 bundles native `libXEditLib.dylib` (Free Pascal 3.2.2, macOS 11+, links system zlib; measured 2026-11-11). Runs natively without CrossOver or Wine. Game path comes from `GAME_ROOT` or `skyrim-paths.env` (no registry key needed). Intel Macs (x64 under Rosetta) and Linux (no .so) are not supported.
    - **Custom build path**: Set `XEDITLIB_PATH` to point to a specific library binary.
 
@@ -43,7 +43,7 @@ The DLL is Delphi-compiled. These quirks caused hours of debugging:
 
 ## Load the real active order
 
-3. **xelib** — in `GM_SSE` mode the loader reads the **SSE** `plugins.txt`, which may be **absent** on a VR install → the load fails silently. It may also be **present and stale**, which is worse: measured on the dev machine (VR-only), the SSE file holds 659 plugins, is 18 days old, and disagrees with the VR file about which plugins are active — a complete, plausible, wrong load order that nothing rejects. `loadActive()` prefers the VR file, names every rival it ignored, and honours `$PLUGINS_TXT`. Use `tools/xelib/active-plugins.js` `loadActive()` to read and load the real active order explicitly, and always run xelib via a `.js` **file** (`node script.js`), never `node -e '...'` (inline eval deterministically breaks `SetGameMode`).
+3. **xelib** — in `GM_SSE` mode the loader reads the **SE** `plugins.txt` (`%LOCALAPPDATA%\Skyrim Special Edition`; GOG: `Skyrim Special Edition GOG`, Epic: `Skyrim Special Edition EPIC`), which may be **absent** on a VR install (VR keeps its own at `%LOCALAPPDATA%\Skyrim VR`) → the load fails silently. It may also be **present and stale**, which is worse: measured once on a VR-only machine, the SE file held 659 plugins, was 18 days old, and disagreed with the VR file about which plugins are active — a complete, plausible, wrong load order that nothing rejects. `loadActive()` picks the folder of the configured game's runtime, names every rival it ignored, and honours `$PLUGINS_TXT`. Use `tools/xelib/active-plugins.js` `loadActive()` to read and load the real active order explicitly, and always run xelib via a `.js` **file** (`node script.js`), never `node -e '...'` (inline eval deterministically breaks `SetGameMode`).
 
 ## Judge success by stdout, never the exit code
 

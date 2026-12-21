@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -69,6 +70,22 @@ def tree(tmp_path, monkeypatch):
     monkeypatch.setenv("VR_HEADLESS_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("DEVBENCH_PORT", raising=False)
     mod = load()
+    if os.name != "nt":
+        pytest.skip("the VR publication backend is qualified on Windows NTFS")
+    mod.CLAIM_OWNER = "test-turn"
+    monkeypatch.setattr(mod, "pinned_ledger", lambda: tmp_path / "test-queue.json")
+    monkeypatch.setattr(mod, "require_held_turn", lambda owner: None)
+    import shared_claims
+    turn = {"owner": "test-turn", "kind": "process", "pid": 42, "pid_start": "fixture",
+            "claimed_at": "test-turn", "reason": "queued launch: modelled headless fixture"}
+    ledger = SimpleNamespace(value={slot: turn["owner"] for slot in shared_claims.SLOTS},
+                             details=lambda _slot: turn, trusted=lambda: True, save=lambda _now: None)
+    real_ledger = shared_claims.Ledger
+    monkeypatch.setattr(shared_claims, "Ledger",
+                        lambda path: ledger if Path(path) == tmp_path / "test-queue.json" else real_ledger(path))
+    monkeypatch.setattr(mod, "refuse_foreign_claims", lambda owner: None)
+    monkeypatch.setattr(mod, "touch_claim", lambda owner: None)
+    monkeypatch.setattr(mod, "claim_live_test", lambda owner: None)
     # Nothing here may reach the real machine: no process list, desktop, DevBench call or process handle.
     monkeypatch.setattr(mod, "steamvr_running", lambda: False)
     monkeypatch.setattr(mod, "read_processes", lambda: [])
@@ -125,21 +142,95 @@ def test_on_swaps_opencomposite_and_enables_the_null_driver_then_off_restores_by
 
 
 def test_off_keeps_a_file_that_changed_after_on_before_restoring_over_it(tree, capsys):
-    """Review L5 F1: the user updated OpenComposite and edited SteamVR settings while headless; `off` used to put the
-    old files back and destroy the new ones with no copy. Twin: an untouched file is restored with no extra copy."""
+    """Independent settings and DLL versions stay live while cleanup restores proven files."""
     before = snapshot(tree)
     assert tree["mod"].main(["on"]) == 0
     tree["settings"].write_bytes(b'{"steamvr": {"x": 1}, "user_change_during_session": true}\n')
     tree["dll"].write_bytes(b"MZ OpenComposite NEWER build installed by user")
-    assert tree["mod"].main(["off"]) == 0
-    assert snapshot(tree) == before
-    kept = {p.name: p.read_bytes() for p in (tree["tmp"] / "state").glob("*/changed-after-on-*/*")}
-    assert kept == {"openvr_api.dll": b"MZ OpenComposite NEWER build installed by user",
-                    "steamvr.vrsettings": b'{"steamvr": {"x": 1}, "user_change_during_session": true}\n'}
-    assert "changed after `on`" in capsys.readouterr().out
-    assert tree["mod"].main(["on"]) == 0                     # twin: nothing changed this time, nothing extra kept
-    assert tree["mod"].main(["off"]) == 0
-    assert len(list((tree["tmp"] / "state").glob("*/changed-after-on-*/*"))) == 2
+    assert tree["mod"].main(["off"]) == 3
+    assert tree["dll"].read_bytes() == b"MZ OpenComposite NEWER build installed by user"
+    # Review B3: the settings file is SteamVR's own while the run lasts (it rewrites it on start and exit), so it
+    # goes back to the original; the version the run left is kept in the journal.
+    assert tree["settings"].read_bytes() == before["settings"]
+    kept = list((tree["tmp"] / "state").rglob("*.after-run"))
+    assert [k.read_bytes() for k in kept] == [b'{"steamvr": {"x": 1}, "user_change_during_session": true}\n']
+    assert tree["controls"].read_bytes() == before["controls"]
+    assert "publication" in capsys.readouterr().err
+    assert tree["mod"].load_state()["test_context"]
+
+
+def test_on_works_on_a_machine_without_a_ledger_pin(tree, monkeypatch, tmp_path):
+    """Review B1: the machine pin is optional. Without one, the queue turn is read from the queue's own ledger."""
+    mod = tree["mod"]
+    monkeypatch.setattr(mod, "pinned_ledger", lambda: None)
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "test-queue.json"))
+    assert mod.main(["on"]) == 0
+    assert mod.main(["off"]) == 0
+
+
+def test_off_restores_after_the_runs_turn_was_lost(tree, monkeypatch):
+    """Review B2: a hard-killed run's turn was released (or the owner re-queued): `off` still puts VR back while no
+    other owner holds a slot and SteamVR is idle, instead of leaving the headset on the null driver."""
+    mod = tree["mod"]
+    before = snapshot(tree)
+    assert mod.main(["on"]) == 0
+    monkeypatch.setattr(mod, "require_context_turn", lambda owner, cold=False: (_ for _ in ()).throw(
+        mod.Refused("the VR test needs both slots from the same verified queue turn")))
+    assert mod.main(["off"]) == 0
+    assert tree["settings"].read_bytes() == before["settings"]
+    assert tree["dll"].read_bytes() == before["dll"]
+
+
+def test_off_restores_after_the_same_owner_took_a_new_turn(tree, monkeypatch):
+    """Re-review N5: the owner re-queued, so require_context_turn returns a DIFFERENT turn; `off` still puts VR back."""
+    mod = tree["mod"]
+    before = snapshot(tree)
+    assert mod.main(["on"]) == 0
+    monkeypatch.setattr(mod, "require_context_turn", lambda owner, cold=False: {"owner": owner, "claimed_at": "new"})
+    assert mod.main(["off"]) == 0
+    assert tree["settings"].read_bytes() == before["settings"]
+
+
+def test_off_after_a_lost_turn_waits_while_another_owner_holds_a_slot(tree, monkeypatch, capsys):
+    mod = tree["mod"]
+    assert mod.main(["on"]) == 0
+    headless = tree["settings"].read_bytes()
+    monkeypatch.setattr(mod, "require_context_turn", lambda owner, cold=False: (_ for _ in ()).throw(
+        mod.Refused("the VR test needs both slots from the same verified queue turn")))
+    import shared_claims
+    real = shared_claims.Ledger
+    monkeypatch.setattr(shared_claims, "Ledger", lambda path: SimpleNamespace(
+        value={slot: "another-session" for slot in shared_claims.SLOTS}, details=lambda _s: {}, trusted=lambda: True))
+    assert mod.main(["off"]) == 2                                          # refused: nothing changed
+    assert "another owner (another-session) holds a slot" in capsys.readouterr().err
+    assert tree["settings"].read_bytes() == headless                        # nothing restored under a foreign turn
+    monkeypatch.setattr(shared_claims, "Ledger", real)
+
+
+def test_on_marks_the_turn_restore_pending_before_the_first_change(tree, monkeypatch):
+    """Review B2: the mark is made before anything changes, so a hard kill can never let the turn go stale."""
+    mod = tree["mod"]
+    import shared_claims
+    seen = []
+    def mark(owner, state_file, path=None, now=None):
+        seen.append((owner, Path(state_file).name, tree["settings"].read_bytes()))
+        return []
+    monkeypatch.setattr(shared_claims, "mark_restore_pending", mark)
+    before = tree["settings"].read_bytes()
+    assert mod.main(["on"]) == 0
+    assert seen == [("test-turn", "state.json", before)]
+
+
+def test_the_reconfirmed_run_rebinds_its_turn(tree, monkeypatch, tmp_path):
+    """Re-review N2: `run` after `--hold` holds the slots already; it takes the turn over for its own process."""
+    fresh = load()                                    # the real claim_live_test (the fixture stubs it on `mod`)
+    import shared_claims
+    calls = []
+    monkeypatch.setattr(shared_claims, "rebind_turn", lambda owner, pid, path=None: calls.append((owner, pid)) or [])
+    monkeypatch.setattr(fresh, "launch_ledger", lambda: (tmp_path / "test-queue.json", True))
+    monkeypatch.setattr(fresh, "touch_claim", lambda owner: None)
+    assert fresh.claim_live_test("test-turn") is None
+    assert calls == [("test-turn", os.getpid())]
 
 
 def test_off_closes_the_state_file_by_renaming_it_never_deleting(tree):
@@ -169,15 +260,16 @@ def test_a_valve_dll_is_left_alone(tree):
 def test_backups_are_taken_and_recorded_before_the_first_change(tree, monkeypatch):
     mod = tree["mod"]
     seen = {}
-    real = mod.write_text_atomic
+    from modding_harness.test_context import Journal
+    real = Journal.publish
 
-    def spy(dst, text):
+    def spy(journal, dst, data, backend, baseline):
         if dst == tree["settings"]:
             st = json.loads((tree["tmp"] / "state" / "state.json").read_text(encoding="utf-8"))
             seen["files"] = [(e["path"], open(e["backup"], "rb").read()) for e in st["files"]]
-        return real(dst, text)
+        return real(journal, dst, data, backend, baseline)
 
-    monkeypatch.setattr(mod, "write_text_atomic", spy)
+    monkeypatch.setattr(Journal, "publish", spy)
     assert mod.main(["on"]) == 0
     assert dict(seen["files"])[str(tree["dll"])] == OC_BYTES
     assert dict(seen["files"])[str(tree["controls"])] == b"turn_speed 216\r\nmouse_enabled 1\r\n"
@@ -190,17 +282,25 @@ def test_a_failure_midway_restores_both_files(tree, monkeypatch, capsys):
     mod = tree["mod"]
     before = snapshot(tree)
 
-    real = mod.replace_file
+    from modding_harness.test_context import Journal
+    real = Journal.publish
 
-    def failing(src, dst):
-        if src == tree["vr"] / "bin" / "win64" / "openvr_api.dll":
+    calls = []
+
+    def failing(journal, dst, data, backend, baseline):
+        # The DLL swap (the last publication) fails after the settings were rewritten: failing the first one proved
+        # nothing (there was nothing to undo), and the restore twin survived (4.5.0 CI).
+        calls.append(dst)
+        if dst == tree["dll"]:
+            assert tree["settings"].read_bytes() != before["settings"], "the settings were not rewritten first"
             raise OSError("the file is in use")
-        return real(src, dst)
+        return real(journal, dst, data, backend, baseline)
 
-    monkeypatch.setattr(mod, "replace_file", failing)
+    monkeypatch.setattr(Journal, "publish", failing)
     rc = mod.main(["on"])
     err = capsys.readouterr().err
     assert rc == 2 and "every file was restored and verified" in err, err
+    assert len(calls) >= 2 and calls[-1] == tree["dll"], calls
     assert snapshot(tree) == before
     assert not (tree["tmp"] / "state" / "state.json").exists()
 
@@ -212,7 +312,7 @@ def test_off_refuses_a_backup_that_does_not_verify_and_keeps_the_state(tree, cap
     dll_backup = next(e["backup"] for e in st["files"] if e["path"] == str(tree["dll"]))
     open(dll_backup, "wb").write(b"tampered")
     assert mod.main(["off"]) == 3
-    assert "does not match the recorded hash" in capsys.readouterr().err
+    assert "retained original failed verification" in capsys.readouterr().err
     assert (tree["tmp"] / "state" / "state.json").exists(), "the record of what to restore was thrown away"
     assert tree["dll"].read_bytes() == VALVE_BYTES, "a bad backup must not be copied over the live file"
 
@@ -243,7 +343,7 @@ def test_steamvr_running_is_refused_unless_forced(tree, monkeypatch):
     monkeypatch.setattr(tree["mod"], "steamvr_running", lambda: True)
     assert tree["mod"].main(["on"]) == 2
     assert tree["dll"].read_bytes() == OC_BYTES
-    assert tree["mod"].main(["on", "--force"]) == 0
+    assert tree["mod"].main(["on", "--force"]) == 2
 
 
 def test_steam_is_found_through_the_registry(tree, monkeypatch):
@@ -264,7 +364,8 @@ def test_emu_needs_a_fetch_swaps_the_driver_and_is_restored_by_off(tree, capsys)
     assert tree["manifest"].read_bytes() == files["driver.vrdrivermanifest"]
     assert tree["defaults"].read_bytes() == files["resources/settings/default.vrsettings"]
     assert not tree["sig"].exists(), "Valve's signature of the stock DLL must be out of play"
-    assert list((tree["tmp"] / "state").glob("*/emu-*/set-aside/*-driver_null.dll.sig")), "set aside, never deleted"
+    assert [p.read_bytes() for p in (tree["tmp"] / "state").glob("test-context-runs/*/*.parked")] == [
+        before["sig"]]
     assert tree["controls"].read_bytes() == b"turn_speed 216\r\nmouse_enabled 0\r\n"
     assert mod.main(["off"]) == 0
     assert snapshot(tree) == before
@@ -272,7 +373,8 @@ def test_emu_needs_a_fetch_swaps_the_driver_and_is_restored_by_off(tree, capsys)
 
 def test_a_steamvr_update_during_the_session_is_kept_not_downgraded(tree, capsys):
     """4.3.2: SteamVR updates itself while Steam is open (background sessions need it open), replacing the swapped-in
-    driver and writing a new signature. `off` keeps those newer stock files and restores everything else."""
+    driver and writing a new signature. `off` keeps those newer stock files, restores everything else, and FINISHES:
+    the session closes instead of holding the turn on a clash with SteamVR's own files (4.5.0, user 2026-12-10)."""
     mod = tree["mod"]
     mod.main(["on"])
     fetch_package(tree)
@@ -286,8 +388,63 @@ def test_a_steamvr_update_during_the_session_is_kept_not_downgraded(tree, capsys
     assert tree["null"].read_bytes() == b"stock null driver, newer build"
     assert tree["sig"].read_bytes() == b"signature of the newer build"
     assert tree["manifest"].read_bytes() == stock_manifest, "a file the update did not touch goes back to stock"
-    assert "updated by SteamVR during the session" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "kept SteamVR's own update of" in out
+    assert "of SteamVR's own updated file(s) kept" in out, "the summary must not claim every file was restored"
     assert tree["dll"].read_bytes() == OC_BYTES, "the rest of the install is restored as before"
+    assert mod.load_state() is None, "the session must close, not hold the turn"
+
+
+def test_a_torn_restore_is_never_kept_as_steamvrs_update(tree):
+    """An earlier `off` was cut off while writing the driver back (the journal's restore-from record exists) and the
+    build then moved: the half-written file is not SteamVR's update, so `off` fails and keeps the state (review H1)."""
+    mod = tree["mod"]
+    mod.main(["on"])
+    fetch_package(tree)
+    _steamvr_build(tree, "27046144")
+    assert mod.main(["emu", "on"]) == 0
+    tree["null"].write_bytes(b"half of the stock driver")
+    context = mod.open_context(mod.load_state(), "emu_context")
+    context.journal.entry(Path(tree["null"]), "restore-from").write_bytes(EMU_DLL)
+    _steamvr_build(tree, "27046145")
+    assert mod.main(["off"]) == 3
+    assert mod.load_state() is not None
+
+
+def test_a_clash_on_the_tests_own_driver_is_not_steamvrs_update(tree, monkeypatch):
+    """SteamVR's build moved, but the driver file still holds the test's emulator DLL and its restore fails for another
+    reason (a locked file): that is no update to keep, so `off` fails and keeps the state."""
+    mod = tree["mod"]
+    mod.main(["on"])
+    fetch_package(tree)
+    _steamvr_build(tree, "1")
+    assert mod.main(["emu", "on"]) == 0
+    assert tree["null"].read_bytes() == EMU_DLL
+    _steamvr_build(tree, "2")
+    from modding_harness.test_context import Journal
+    real = Journal.restore_one
+
+    def locked(journal, target, *a, **k):
+        if Path(target) == Path(tree["null"]):
+            raise OSError("the file is in use")
+        return real(journal, target, *a, **k)
+    monkeypatch.setattr(Journal, "restore_one", locked)
+    assert mod.main(["off"]) == 3
+    assert mod.load_state() is not None
+
+
+def test_a_changed_null_driver_without_a_steamvr_update_still_fails(tree, capsys):
+    """Same change to the driver, but SteamVR's build id did not move: no evidence of an update, so the clash stays a
+    failed restore and the state is kept (release review of f3ae63a: a changed file alone is no evidence)."""
+    mod = tree["mod"]
+    mod.main(["on"])
+    fetch_package(tree)
+    _steamvr_build(tree, "27046144")
+    assert mod.main(["emu", "on"]) == 0
+    tree["null"].write_bytes(b"something else wrote this")
+    assert mod.main(["off"]) == 3
+    assert tree["null"].read_bytes() == b"something else wrote this"
+    assert mod.load_state() is not None
 
 
 def _steamvr_build(tree, build):
@@ -295,10 +452,32 @@ def _steamvr_build(tree, build):
         '"AppState"\n{\n\t"appid"\t\t"250820"\n\t"buildid"\t\t"' + build + '"\n}\n', encoding="utf-8")
 
 
+@pytest.mark.parametrize("after", ["2", "1", None])
+def test_legacy_recovery_recognizes_only_verified_steamvr_updates(tree, after):
+    mod = tree["mod"]
+    old = hashlib.sha256(b"old bytes").hexdigest()
+    applied = hashlib.sha256(b"temporary bytes").hexdigest()
+    def entry(key, **fields):
+        return {"path": str(tree[key]), "backup": str(tree["tmp"] / (key + ".original")),
+                "sha256": old, **fields}
+    emu = [entry("null", applied_sha256=applied), entry("sig", set_aside=True),
+           entry("manifest"), entry("controls", controls=True, applied_sha256=applied)]
+    ordinary = [entry("dll", applied_sha256=applied)]
+    if after is not None:
+        _steamvr_build(tree, after)
+    updated = mod.steamvr_updated({"emu_steamvr_build": "1", "emu": emu, "files": ordinary})
+    assert updated == (frozenset(row["path"] for row in emu[:3]) if after == "2" else frozenset())
+    before = snapshot(tree)
+    conflicts = mod.restore_entries(emu + ordinary, updated)
+    expected = emu[2:] + ordinary if after == "2" else emu + ordinary
+    assert {row["path"] for row in expected} == {
+        row["path"] for row in emu + ordinary if any(msg.startswith(row["path"] + ":") for msg in conflicts)}
+    assert snapshot(tree) == before
+
+
 @pytest.mark.parametrize("build_after", ["27046144", None])
 def test_a_changed_null_driver_without_a_steamvr_update_goes_back_to_stock(tree, build_after):
-    """Release review: a changed file alone is no evidence of an update (the Devkit frontend, another tool). Without a
-    changed build id -- or with one that cannot be read -- the pre-session stock files go back, as before 4.3.2."""
+    """A third version stays live even when SteamVR's version gives no attribution."""
     mod = tree["mod"]
     before = snapshot(tree)
     mod.main(["on"])
@@ -311,27 +490,26 @@ def test_a_changed_null_driver_without_a_steamvr_update_goes_back_to_stock(tree,
         (tree["vr"].parents[1] / "appmanifest_250820.acf").unlink()
     else:
         _steamvr_build(tree, build_after)
-    assert mod.main(["off"]) == 0
-    assert tree["null"].read_bytes() == b"stock null driver"
-    assert snapshot(tree) == before
+    assert mod.main(["off"]) == 3
+    assert tree["null"].read_bytes() == b"some other driver build"
+    assert tree["sig"].read_bytes() == b"some signature"
+    assert tree["dll"].read_bytes() == before["dll"]
 
 
 def test_an_unverified_swap_goes_back_to_stock_even_after_an_update(tree):
-    """A swap that never verified left OUR bytes, not SteamVR's: they go back to stock whatever the build says."""
+    """An interrupted publication cannot authorize writing back the older bytes."""
     mod = tree["mod"]
     mod.main(["on"])
     fetch_package(tree)
     _steamvr_build(tree, "1")
     assert mod.main(["emu", "on"]) == 0
     st = mod.load_state()
-    for e in st["emu"]:
-        if e["path"] == str(tree["null"]):
-            e["applied_sha256"] = None                       # as a swap that failed before it verified leaves it
-    mod.save_state(st)
+    context = mod.open_context(st, "emu_context")
+    context.journal.entry(tree["null"], "publication").unlink()
     tree["null"].write_bytes(b"half-written swap")
     _steamvr_build(tree, "2")
-    assert mod.main(["off"]) == 0
-    assert tree["null"].read_bytes() == b"stock null driver"
+    assert mod.main(["off"]) == 3
+    assert tree["null"].read_bytes() == b"half-written swap"
 
 
 def test_a_file_changed_outside_steamvrs_driver_is_still_restored_after_an_update(tree):
@@ -343,8 +521,8 @@ def test_a_file_changed_outside_steamvrs_driver_is_still_restored_after_an_updat
     assert mod.main(["emu", "on"]) == 0
     tree["dll"].write_bytes(b"something else wrote this")
     _steamvr_build(tree, "2")
-    assert mod.main(["off"]) == 0
-    assert tree["dll"].read_bytes() == OC_BYTES
+    assert mod.main(["off"]) == 3
+    assert tree["dll"].read_bytes() == b"something else wrote this"
 
 
 def test_a_file_changed_outside_steamvrs_driver_is_still_restored(tree):
@@ -352,8 +530,8 @@ def test_a_file_changed_outside_steamvrs_driver_is_still_restored(tree):
     mod = tree["mod"]
     mod.main(["on"])
     tree["dll"].write_bytes(b"something else wrote this")
-    assert mod.main(["off"]) == 0
-    assert tree["dll"].read_bytes() == OC_BYTES
+    assert mod.main(["off"]) == 3
+    assert tree["dll"].read_bytes() == b"something else wrote this"
 
 
 def test_emu_refuses_a_package_that_is_not_the_pinned_build(tree, capsys):
@@ -382,15 +560,15 @@ def test_failed_emulator_swap_and_restore_retain_recovery_for_retry(tree, monkey
     before = snapshot(tree)
     assert mod.main(["on"]) == 0
     fetch_package(tree)
-    real = mod.replace_file
-    def broken_swap_and_restore(src, dst):
-        if src == tree["package"] / "bin" / "win64" / "driver_null.dll":
+    from modding_harness.test_context import Journal
+    real = Journal.publish
+    def broken_swap_and_restore(journal, dst, data, backend, baseline):
+        result = real(journal, dst, data, backend, baseline)
+        if dst == tree["null"]:
             dst.write_bytes(b"failed swap")
-        elif dst == tree["null"]:
             raise PermissionError("temporarily held")
-        else:
-            real(src, dst)
-    monkeypatch.setattr(mod, "replace_file", broken_swap_and_restore)
+        return result
+    monkeypatch.setattr(Journal, "publish", broken_swap_and_restore)
     assert mod.main(["emu", "on"]) == 3
     assert "recovery is incomplete" in capsys.readouterr().err
     state = mod.load_state()
@@ -398,7 +576,8 @@ def test_failed_emulator_swap_and_restore_retain_recovery_for_retry(tree, monkey
     assert mod.main(["emu", "on"]) == 2
     assert "recovery" in capsys.readouterr().err
     assert mod.main(["off"]) == 3 and mod.load_state()["emu"]
-    monkeypatch.setattr(mod, "replace_file", real)
+    monkeypatch.setattr(Journal, "publish", real)
+    tree["null"].write_bytes(before["null"])
     assert mod.main(["off"]) == 0
     assert snapshot(tree) == before and mod.load_state() is None
 
@@ -883,7 +1062,7 @@ def test_park_sets_oc_plugins_aside_and_off_puts_them_back(tree):
     mod = tree["mod"]
     assert mod.main(["on", "--park"]) == 0
     assert not tree["oc_plugin"].exists() and tree["other_plugin"].exists()
-    aside = list((tree["tmp"] / "state").glob("*/set-aside/*-OpenCompositeInput.dll"))
+    aside = list((tree["tmp"] / "state").glob("test-context-runs/*/*.parked"))
     assert len(aside) == 1 and aside[0].read_bytes() == b"oc input plugin"
     assert mod.main(["off"]) == 0 and snapshot(tree) == before
 
@@ -1000,12 +1179,14 @@ def test_launch_refuses_unsafe_devkit_mouse_controls_before_any_spawn(tree, worl
 def test_default_on_controls_failure_restores_every_file(tree, monkeypatch):
     mod = tree["mod"]
     before = snapshot(tree)
-    real = mod.write_bytes_atomic
-    def fail_after_write(dst, data):
-        real(dst, data)
+    from modding_harness.test_context import Journal
+    real = Journal.publish
+    def fail_after_write(journal, dst, data, backend, baseline):
+        result = real(journal, dst, data, backend, baseline)
         if dst == tree["controls"]:
             raise OSError("fixture controls failure")
-    monkeypatch.setattr(mod, "write_bytes_atomic", fail_after_write)
+        return result
+    monkeypatch.setattr(Journal, "publish", fail_after_write)
     assert mod.main(["on"]) == 2
     assert snapshot(tree) == before
     assert mod.load_state() is None
@@ -1013,13 +1194,12 @@ def test_default_on_controls_failure_restores_every_file(tree, monkeypatch):
 
 def test_controls_changed_after_on_are_kept_before_exact_restore(tree):
     mod = tree["mod"]
-    before = tree["controls"].read_bytes()
     assert mod.main(["on"]) == 0
     changed = b"mouse_enabled 1\nturn_speed 999\n"
     tree["controls"].write_bytes(changed)
-    assert mod.main(["off"]) == 0
-    assert tree["controls"].read_bytes() == before
-    assert [p.read_bytes() for p in (tree["tmp"] / "state").glob("*/changed-after-on-*/controls.txt")] == [changed]
+    assert mod.main(["off"]) == 3
+    assert tree["controls"].read_bytes() == changed
+    assert mod.load_state()["test_context"]
 
 
 def test_valve_install_without_devkit_controls_can_launch(tree, world):
@@ -1037,6 +1217,67 @@ def test_launch_refuses_missing_recorded_controls_before_any_spawn(tree, world):
     with pytest.raises(mod.Refused, match="controls.*missing"):
         mod.cmd_launch("background")
     assert world.started == [] and not mod.load_state().get("session")
+
+
+def test_launch_refuses_a_legacy_state_without_the_prepared_context(tree, world):
+    mod = tree["mod"]
+    assert mod.main(["on"]) == 0
+    state = mod.load_state()
+    state.pop("test_context")
+    mod.save_state(state)
+    with pytest.raises(mod.Refused, match="prepared shared context"):
+        mod.cmd_launch("background")
+    assert world.started == []
+
+
+def test_launch_refuses_configuration_drift_after_steamvr_start(tree, world, monkeypatch):
+    """Drift in a file SteamVR does not own (the game's loader DLL) still stops the launch after SteamVR starts."""
+    mod = tree["mod"]
+    assert mod.main(["on"]) == 0
+    edited = b"MZ a different loader dropped in during startup"
+    monkeypatch.setattr(mod, "wait_for_room_setup", lambda *_: tree["dll"].write_bytes(edited))
+    with pytest.raises(ValueError, match="prepared test input changed"):
+        mod.cmd_launch("background")
+    assert world.started == ["vrstartup.exe"]
+    assert tree["dll"].read_bytes() == edited
+
+
+def test_launch_accepts_steamvr_rewriting_its_own_settings_after_start(tree, world, monkeypatch):
+    """Review B3: SteamVR rewrites steamvr.vrsettings when it starts (reformatting the JSON); that is the run's own
+    change, so the launch goes on to the loader instead of refusing."""
+    mod = tree["mod"]
+    assert mod.main(["on"]) == 0
+    rewritten = json.dumps(json.loads(tree["settings"].read_text(encoding="utf-8")), indent=3).encode() + b"\n"
+    monkeypatch.setattr(mod, "wait_for_room_setup", lambda *_: tree["settings"].write_bytes(rewritten))
+    try:
+        mod.cmd_launch("background")
+    except Exception:             # what happens after the loader starts is other tests' business
+        pass
+    assert "sksevr_loader.exe" in world.started
+
+
+def test_launch_after_hold_accepts_the_same_turn_rebound_to_the_run(tree, world, monkeypatch):
+    """Round-2 re-review: `on` recorded the turn under the --hold waiter; the reconfirmed run rebinds the turn's pid to
+    itself. The fence still sees the same turn and starts SteamVR (the only route for background --emu)."""
+    mod = tree["mod"]
+    assert mod.main(["on"]) == 0
+    import shared_claims
+    turn = shared_claims.Ledger(tree["tmp"] / "test-queue.json").details(shared_claims.SLOTS[0])
+    turn.update(pid=4242, pid_start="the reconfirmed run")
+    try:
+        mod.cmd_launch("background")
+    except Exception:             # what happens after SteamVR starts is other tests' business
+        pass
+    assert world.started[:1] == ["vrstartup.exe"]
+
+
+def test_launch_refuses_a_new_turn_with_the_same_owner_name(tree, world, monkeypatch):
+    mod = tree["mod"]
+    assert mod.main(["on"]) == 0
+    monkeypatch.setattr(mod, "require_context_turn", lambda owner: {"owner": owner, "claimed_at": "later turn"})
+    with pytest.raises(ValueError, match="queue turn changed"):
+        mod.cmd_launch("background")
+    assert world.started == []
 
 
 @pytest.mark.parametrize("case", ["exited", "live", "unknown", "owned-unknown", "unreadable", "reused", "parent", "ghost-server"])
@@ -1121,8 +1362,199 @@ def test_a_changed_controls_file_goes_back_even_after_a_steamvr_update(tree):
     fetch_package(tree)
     _steamvr_build(tree, "1")
     assert mod.main(["emu", "on"]) == 0
-    assert any(e.get("controls") for e in mod.load_state()["emu"])
+    assert any(e["path"] == str(tree["controls"]) for e in mod.load_state()["emu"])
     tree["controls"].write_bytes(b"turn_speed 1\r\nmouse_enabled 1\r\n")
+    _steamvr_build(tree, "2")
+    assert mod.main(["off"]) == 3
+    assert tree["controls"].read_bytes() == b"turn_speed 1\r\nmouse_enabled 1\r\n"
+
+
+
+def test_emu_controls_go_back_after_a_steamvr_update(tree):
+    """Review F10, with no independent edit: `emu on` changed the Devkit controls file, SteamVR updated meanwhile,
+    and `off` still puts the controls file back (only the null-driver files are SteamVR's to keep)."""
+    mod = tree["mod"]
+    before = tree["controls"].read_bytes()
+    tree["controls"].unlink()                                       # absent at `on`: `emu on` records it itself
+    mod.main(["on"])
+    tree["controls"].write_bytes(before)
+    fetch_package(tree)
+    _steamvr_build(tree, "1")
+    assert mod.main(["emu", "on"]) == 0
+    assert tree["controls"].read_bytes() != before, "emu on did not change the controls file; the test proves nothing"
     _steamvr_build(tree, "2")
     assert mod.main(["off"]) == 0
     assert tree["controls"].read_bytes() == before
+
+
+def test_a_pre_journal_session_keeps_only_steamvrs_own_files_after_an_update(tree, monkeypatch):
+    """A session recorded before the rollback journal (4.4.x state: no test_context) restores through
+    steamvr_updated: after a SteamVR update only the null-driver files are SteamVR's to keep, never the Devkit
+    controls file (review F10)."""
+    mod = tree["mod"]
+    st = {"emu_steamvr_build": "1", "emu": [{"path": "driver_null.dll"}, {"path": "controls.txt", "controls": True}]}
+    monkeypatch.setattr(mod, "steamvr_build", lambda _steamvr: "2")
+    assert mod.steamvr_updated(st) == frozenset({"driver_null.dll"})
+
+# --------------------------------------------------------------------------- shared claims (tools/shared_claims.py)
+
+@pytest.fixture(autouse=True)
+def _no_machine_pin(tmp_path, monkeypatch):
+    """Never read this machine's real launch-ledger pin: a test that needs one writes its own (_pin)."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "no-pin-localappdata"))
+
+
+def _claims_ledger(tmp_path, monkeypatch, shared=None, live=None):
+    path = tmp_path / "claims.json"
+    path.write_text(json.dumps({"active_shared_config_owner": shared, "active_live_test_owner": live}, indent=1))
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(path))
+    return path
+
+
+def test_run_refuses_a_foreign_claim_before_changing_anything(tmp_path, monkeypatch):
+    mod = load()
+    _claims_ledger(tmp_path, monkeypatch, shared="gateway-uat-cutover")
+    monkeypatch.setattr(mod, "IS_WINDOWS", True)
+    monkeypatch.setattr(mod, "load_state", lambda: None)
+
+    def on_must_not_run(**_):
+        raise AssertionError("`on` ran despite a foreign claim")
+    monkeypatch.setattr(mod, "cmd_on", on_must_not_run)
+    with pytest.raises(mod.Refused, match="held by another session"):
+        mod.cmd_run("background")
+
+
+def test_the_claims_check_passes_its_own_owner_and_a_free_ledger(tmp_path, monkeypatch):
+    mod = load()
+    _claims_ledger(tmp_path, monkeypatch, live="souls")
+    mod.refuse_foreign_claims("souls")                    # own claim: allowed
+    with pytest.raises(mod.Refused, match="active_live_test_owner = 'souls'"):
+        mod.refuse_foreign_claims(None)                  # no --owner: any held slot refuses
+    _claims_ledger(tmp_path, monkeypatch)
+    mod.refuse_foreign_claims(None)                      # both free
+    import shared_claims
+    monkeypatch.delenv("SHARED_CLAIMS_LEDGER")
+    monkeypatch.setattr(shared_claims, "CONF", tmp_path / "no.conf")
+    monkeypatch.setattr(shared_claims, "DEFAULT_LEDGER", tmp_path / "absent.json")
+    mod.refuse_foreign_claims(None)                      # nothing configured: the launch is not coordinated
+
+
+def test_an_unreadable_claims_ledger_refuses(tmp_path, monkeypatch):
+    mod = load()
+    path = _claims_ledger(tmp_path, monkeypatch)
+    path.write_text("{ not json")
+    with pytest.raises(mod.Refused, match="cannot be read"):
+        mod.refuse_foreign_claims("anyone")
+
+
+def test_owner_flag_reaches_the_run(monkeypatch):
+    mod = load()
+    seen = {}
+
+    def fake_run(desktop, park=False, emu=False, force=False):
+        seen.update(desktop=desktop, park=park, owner=mod.CLAIM_OWNER)
+        return 0
+    monkeypatch.setattr(mod, "cmd_run", fake_run)
+    assert mod.main(["run", "--owner", "souls-run04", "--desktop", "background", "--park"]) == 0
+    assert seen == {"desktop": "background", "park": True, "owner": "souls-run04"}
+    assert mod.main(["run", "--desktop", "background", "--owner"]) == 2
+
+
+def test_a_configured_but_missing_ledger_refuses(tmp_path, monkeypatch):
+    mod = load()
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "gone.json"))
+    with pytest.raises(mod.Refused, match="does not exist"):
+        mod.refuse_foreign_claims("anyone")
+
+
+def test_run_holds_the_live_test_slot_and_releases_it_after_a_refusal(tmp_path, monkeypatch):
+    mod = load()
+    path = _claims_ledger(tmp_path, monkeypatch)
+    monkeypatch.setattr(mod, "IS_WINDOWS", True)
+    seen = {}
+
+    def session(desktop, **_):
+        seen["live"] = json.loads(path.read_text())["active_live_test_owner"]
+        seen["owner_for_launch"] = mod.CLAIM_OWNER
+        raise mod.Refused("later refusal")
+    monkeypatch.setattr(mod, "_run_session", session)
+    with pytest.raises(mod.Refused, match="later refusal"):
+        mod.cmd_run("background")
+    assert seen == {"live": "vr-headless", "owner_for_launch": "vr-headless"}
+    assert json.loads(path.read_text())["active_live_test_owner"] is None
+    assert mod.CLAIM_OWNER is None
+
+
+def test_run_never_releases_a_claim_its_owner_already_held(tmp_path, monkeypatch):
+    mod = load()
+    path = _claims_ledger(tmp_path, monkeypatch, live="souls")
+    monkeypatch.setattr(mod, "IS_WINDOWS", True)
+    monkeypatch.setattr(mod, "_run_session", lambda desktop, **_: 0)
+    monkeypatch.setattr(mod, "CLAIM_OWNER", "souls")
+    assert mod.cmd_run("background") == 0
+    assert json.loads(path.read_text())["active_live_test_owner"] == "souls"
+
+
+# --------------------------------------------------------------------------- machine pin: a launch needs a held turn
+
+def _pin(tmp_path, monkeypatch, config=None, live=None, body=None):
+    import shared_claims
+    ledger, pin = tmp_path / "real.json", tmp_path / "pin" / "machine-ledger.json"
+    ledger.write_text(json.dumps({"active_shared_config_owner": config, "active_live_test_owner": live}))
+    pin.parent.mkdir(parents=True, exist_ok=True)
+    pin.write_text(body if body is not None else json.dumps({"ledger": str(ledger)}))
+    monkeypatch.setattr(shared_claims, "machine_pin_path", lambda: pin)
+
+
+def test_no_machine_pin_changes_nothing(tmp_path, monkeypatch):
+    mod = load()
+    import shared_claims
+    monkeypatch.setattr(shared_claims, "machine_pin_path", lambda: tmp_path / "absent.json")
+    mod.require_held_turn(None)
+
+
+def test_under_a_pin_no_owner_refuses(tmp_path, monkeypatch):
+    mod = load()
+    _pin(tmp_path, monkeypatch)
+    with pytest.raises(mod.Refused, match="--queue --owner"):
+        mod.require_held_turn(None)
+
+
+def test_under_a_pin_free_slots_are_not_a_turn(tmp_path, monkeypatch):
+    mod = load()
+    _pin(tmp_path, monkeypatch)
+    with pytest.raises(mod.Refused, match="does not hold"):
+        mod.require_held_turn("x4run")
+
+
+def test_under_a_pin_one_slot_is_not_enough(tmp_path, monkeypatch):
+    mod = load()
+    _pin(tmp_path, monkeypatch, config="x4run")
+    with pytest.raises(mod.Refused, match="active_live_test_owner"):
+        mod.require_held_turn("x4run")
+
+
+def test_under_a_pin_both_slots_held_may_launch(tmp_path, monkeypatch):
+    mod = load()
+    _pin(tmp_path, monkeypatch, config="bench", live="bench")
+    mod.require_held_turn("bench")
+
+
+def test_an_unreadable_pin_refuses(tmp_path, monkeypatch):
+    mod = load()
+    _pin(tmp_path, monkeypatch, body="{nope")
+    with pytest.raises(mod.Refused, match="unreadable"):
+        mod.require_held_turn("a")
+
+
+def test_run_without_a_turn_refuses_before_changing_anything_under_a_pin(tmp_path, monkeypatch):
+    mod = load()
+    _pin(tmp_path, monkeypatch)
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "private.json"))   # a private ledger looks free
+    (tmp_path / "private.json").write_text(json.dumps({"active_shared_config_owner": None,
+                                                       "active_live_test_owner": None}))
+    monkeypatch.setattr(mod, "IS_WINDOWS", True)
+    monkeypatch.setattr(mod, "_run_session", lambda *a, **k: (_ for _ in ()).throw(AssertionError("ran")))
+    with pytest.raises(mod.Refused, match="--queue --owner"):
+        mod.cmd_run("background")
+

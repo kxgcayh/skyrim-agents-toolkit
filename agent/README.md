@@ -24,7 +24,7 @@ generated from it. Windows renders `hooks.json` with `tools/skyguard/codex_defin
 generator writes LF and `*.ps1` is otherwise CRLF). `--target all` (the default; what `--check` and CI use) is
 the union of the targets and refuses two targets emitting one path; `--target claude|codex|opencode` renders one.
 
-Skills (`skills/<name>/SKILL.md`): `abi-and-calling-conventions`, `assembly-x86`, `binutils`, `clang`, `cmake`, `conan-vcpkg`, `core-dumps`, `create-mod`, `devbench`, `find-session`, `github-mod-fetch`, `inspect-esp`, `logging-registry`, `mod-release-review`, `mod-update-check`, `ninja`, `port-to-vr`, `reverse-engineering`, `skyrim-audio`, `skyrim-bsa`, `skyrim-context`, `skyrim-mcm`, `skyrim-nif`, `skyrim-save`, `skyrim-skse`, `skyrim-whats-here`, `toolkit-housecarl`, `toolkit-setup`, `triage-and-conflicts`, `xelib`.
+Skills (`skills/<name>/SKILL.md`): `abi-and-calling-conventions`, `assembly-x86`, `binutils`, `clang`, `cmake`, `conan-vcpkg`, `core-dumps`, `create-mod`, `devbench`, `find-session`, `github-mod-fetch`, `inspect-esp`, `logging-registry`, `mod-release-review`, `mod-update-check`, `ninja`, `port-to-ae`, `port-to-vr`, `quest-doctor`, `reverse-engineering`, `skyrim-audio`, `skyrim-bsa`, `skyrim-context`, `skyrim-mcm`, `skyrim-nif`, `skyrim-save`, `skyrim-skse`, `skyrim-whats-here`, `toolkit-housecarl`, `toolkit-setup`, `triage-and-conflicts`, `xelib`.
 `devbench`, `triage-and-conflicts` and `xelib` hold what used to be bulk in `core.md`; the core points at
 them from its *Where the rest lives* table.
 

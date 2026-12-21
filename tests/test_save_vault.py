@@ -442,6 +442,20 @@ def test_stale_heartbeat_reports_watcher_down(bed):
     assert missing is False
 
 
+def test_a_stale_heartbeat_with_an_owned_watch_lock_is_stalled(bed):
+    bed["vault"].sweep()
+    beat = json.loads((bed["root"] / "status" / "heartbeat.json").read_text())
+    with save_vault.exclusive(bed["root"] / "status" / "watch.lock", 0):
+        healthy, line = save_vault.watcher_status(bed["root"], now=beat["last_sweep"] + save_vault.STALE_S + 1)
+        assert not healthy and "STALLED" in line and "start it" not in line
+
+
+def test_a_watcher_without_its_first_heartbeat_is_not_reported_stopped(bed):
+    with save_vault.exclusive(bed["root"] / "status" / "watch.lock", 0):
+        healthy, line = save_vault.watcher_status(bed["root"])
+        assert not healthy and "WAITING FOR FIRST SWEEP" in line and "start it" not in line
+
+
 def test_a_second_watcher_exits(bed):
     root = bed["root"]
     from modding_harness.locking import exclusive
@@ -478,6 +492,39 @@ def test_discovery_reads_save_dirs_and_the_override(tmp_path):
     found = save_vault.discover(tmp_path, env={"SKYRIM_SAVE_DIRS": str(a), "SKYGUARD_NO_KNOWN_FOLDERS": "1",
                                                "USERPROFILE": str(tmp_path / "nohome"), "HOME": str(tmp_path / "nohome")})
     assert a in found and b not in found
+
+
+def test_paths_file_adds_vault_folders_and_preserves_both_save_pairs(tmp_path):
+    project = tmp_path / "project"
+    a, b = tmp_path / "Vault saves A", tmp_path / "Vault saves B"
+    for folder in (project, a, b):
+        folder.mkdir()
+    (project / "skyrim-paths.env").write_text(
+        "SKYRIM_SAVE_DIRS='{}'\n".format(os.pathsep.join((a.as_posix(), b.as_posix()))), encoding="utf-8")
+    env = {"SKYGUARD_NO_KNOWN_FOLDERS": "1", "USERPROFILE": str(tmp_path / "nohome"),
+           "HOME": str(tmp_path / "nohome")}
+    assert save_vault.discover(project, env=env) == [a, b]
+    write_pair(a, "Save30", age=3600)
+    write_pair(b, "Save31", age=3600)
+    vault = save_vault.Vault(tmp_path / "vault", save_vault.discover(project, env=env),
+                            is_busy=lambda: False, reserve_gb=0)
+    result = vault.sweep()
+    assert len(result["captured"]) == 2
+    for stem in ("Save30", "Save31"):
+        version, = versions(vault, stem)
+        assert version["ess"]["size"] == 300 and version["skse"]["size"] == 50
+    assert vault.verify()["bad"] == []
+
+
+def test_bad_vault_path_setting_does_not_hide_valid_folders(tmp_path, capsys):
+    valid = tmp_path / "Saves"
+    valid.mkdir()
+    (tmp_path / "skyrim-paths.env").write_text(
+        "SKYRIM_SAVE_DIRS='unterminated\nSKYRIM_SAVE_DIRS='{}'\n".format(valid.as_posix()), encoding="utf-8")
+    env = {"SKYGUARD_NO_KNOWN_FOLDERS": "1", "USERPROFILE": str(tmp_path / "nohome"),
+           "HOME": str(tmp_path / "nohome")}
+    assert valid in save_vault.discover(tmp_path, env=env)
+    assert "SKYRIM_SAVE_DIRS" in capsys.readouterr().err
 
 
 def test_a_marked_folder_is_watched(tmp_path):
@@ -922,6 +969,26 @@ def test_no_logon_task_is_registered_under_a_test_harness(monkeypatch, tmp_path,
     with pytest.raises(SystemExit, match="refused under a test harness"):
         save_vault.install_task('--project "x" ')
     assert ran == []
+
+
+def test_windows_task_commands_run_without_a_console(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    flag = 0x08000000
+    calls = []
+
+    def record(argv, **kwargs):
+        calls.append((argv[1], kwargs.get("creationflags")))
+        return SimpleNamespace(stdout="", stderr="", returncode=0)
+
+    monkeypatch.setattr(save_vault, "os", SimpleNamespace(name="nt", environ={}))
+    monkeypatch.setattr(save_vault.getpass, "getuser", lambda: "fixture-user")
+    monkeypatch.setattr(save_vault.subprocess, "CREATE_NO_WINDOW", flag, raising=False)
+    monkeypatch.setattr(save_vault.subprocess, "run", record)
+    monkeypatch.setattr(save_vault, "default_root", lambda: tmp_path)
+    assert save_vault.install_task("") == 0
+    assert save_vault.main(["uninstall-task"]) == 0
+    assert calls == [("/Create", flag), ("/Run", flag), ("/Delete", flag)]
 
 
 def test_a_stopped_watcher_line_says_how_to_start_it(tmp_path):

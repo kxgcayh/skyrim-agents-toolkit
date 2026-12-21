@@ -382,6 +382,32 @@ def test_an_argv_list_is_quoted_so_one_element_stays_one_argument():
     assert ps == "echo 'a b;c' 'it''s'"
 
 
+def test_an_argv_stop_parsing_token_is_quoted_so_it_stays_a_word():
+    # A bare --% makes PowerShell pass the rest of the line on verbatim, so the text the guard judges would differ
+    # from what runs. Quoted, it is one ordinary argument.
+    ps = codex.to_request(_pre("Bash", {"command": ["cmd", "/c", "--%", "echo", "x"]}), "win32").command
+    assert ps == "cmd /c '--%' echo x"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the argv list is rendered as PowerShell, as Codex on Windows runs it")
+@pytest.mark.parametrize("argv_of", [
+    lambda g: ["Remove-Item", "-Recurse", "-Force", g + "/Data/meshes"],
+    lambda g: ["rm", "-rf", g + "/Data/meshes"],
+    lambda g: ["cmd", "/c", "rmdir", "/s", "/q", g + "/Data"],
+], ids=["remove-item", "rm", "cmd-rmdir"])
+def test_an_argv_delete_in_an_install_with_a_curly_quote_is_refused(tmp_path, argv_of):
+    # 4.4.2 review F1, MEASURED: doubling U+2019 in the rendering made the guard read Bob's where Bob’s runs, and
+    # these deletes were allowed. The rendering must never make the guard judge another path than the one that runs.
+    game = tmp_path / "Bob’s Skyrim"
+    (game / "Data" / "meshes").mkdir(parents=True)
+    g = str(game).replace("\\", "/")
+    raw = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": g,
+                      "tool_input": {"command": argv_of(g)}})
+    v = engine.pre_tool(codex.to_request(raw, "win32"), str(tmp_path), lambda: paths.roots(g, "", {}),
+                        Audit(str(tmp_path)))
+    assert v.decision == "deny", (v.decision, v.code)
+
+
 @pytest.mark.parametrize("cmd", [[], ["rm", 5], ["rm", None], [["rm"]], ["rm", {"a": 1}]])
 def test_an_argv_list_with_a_non_string_element_is_refused(cmd):
     assert codex.to_request(_pre("exec_command", {"command": cmd}), "win32").failure

@@ -7,6 +7,12 @@ Python 3.11–3.13, with mutation tests on 3.11. Run the script locally after ed
 Run classification, job-result verification and reporting use the
 [pinned shared policy](https://github.com/WingedGuardian/modding-agent-harness/blob/50a993ba807d4c1e513cedef19b709fa2cf91ce0/CONTRIBUTING.md).
 
+## Pull request and issue text
+
+No AI-attribution footer ("Generated with Claude Code" or any other) in a pull request description or an issue
+body on this repository, the shared core or the X4 toolkit (owner ruling 2026-12-06). Commits keep their
+`Co-Authored-By` trailer. Check a PR body with `gh pr view <n> --json body` after creating or editing it.
+
 ## CI gates releases, not local work
 
 CI on GitHub is the check on what goes out to other people, not a gate between a change and your own install. The

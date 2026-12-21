@@ -24,6 +24,7 @@ Sections (all run by default; --section picks some, for tests and for a tree tha
   adapter  the adapter kit (ADAPTING.md, tools/adapting/, the files it cites)
   guards   every guard file hashes to what the payload's own GUARD-FILES.sha256 says (Plan 6 R12)
   shared-core  the pinned bytes and inventory of tools/modding_harness/
+  codehair     the vendored CodeHair bytes and inventory (tools/vendor/codehair/, tools/codehair.lock.json)
 
 --leaks greps files for the home folder of whoever runs it, in every spelling (C:/Users/<name>,
 C:\\Users\\<name>, /c/Users/<name>, JSON-escaped, /home/<name>, UTF-8 and UTF-16), and for the bare user name
@@ -87,6 +88,7 @@ CORE_REQUIRED = (
     # Bundled diagnostics README lists as "no install beyond Python 3", and the path discovery they import.
     "tools/skyrim_paths.py",
     "tools/skse-load-status.py",
+    "tools/mod-verify.py",            # runs the vendored CodeHair (tools/vendor/codehair, tools/codehair.lock.json)
     "tools/plugin-check.py",          # v4.1.0: load-order check for the agent
     "tools/postmortem.py",            # v4.1.0: last-session report (crash, Papyrus, SKSE)
     "tools/crash-triage.py",          # postmortem.py imports both triage tools when it starts
@@ -108,6 +110,8 @@ CORE_REQUIRED = (
     "tools/housekeep.py",
     "tools/housekeep_archive.py",
     "tools/housekeep_archive_policy.py",
+    "tools/housekeep_backups.py",      # housekeep loads both at import / session start (review 2026-12-08)
+    "tools/housekeep_daily.py",
     "tools/mod-install.py",
     "tools/github-mod-fetch.py",
     "tools/nexus.sh",
@@ -116,6 +120,15 @@ CORE_REQUIRED = (
     "tools/bench-vr.py",
     "tools/vr-headless.sh",
     "tools/vr-headless.py",
+    "tools/vr_test_context.py",
+    "tools/skyrim-launch.py",          # v4.5.0: the SE/AE launcher through the launch queue
+    "tools/modding_harness/context_windows.py",
+    "tools/modding_harness/test_context.py",
+    "tools/shared_claims.py",         # v4.5.0: the launch queue and shared claims every launcher checks
+    "tools/devbench_own.py",
+    "tools/devbench-cli.sh",           # the README tells users to run it; its safety gate is new in 4.5.0
+    "tools/game_snapshot.py",
+    "tools/resaverhelper.py",
     "tools/skyrimnet_db_guard.py",
     "tools/vr_background_desktop.py",
     "tools/vr-emu-driver/fetch.py",
@@ -182,6 +195,7 @@ ABSENT_PATHS = (
     ".superpowers",
     "docs/superpowers",       # maintainer plans/handoffs/measurements; cited evidence ships as docs/evidence/
     "docs/REVIEW-SCOPE.md",   # the maintainer's release-review scope note
+    "scripts/codehair-lock.py",  # regenerates the CodeHair lock from an upstream checkout: maintainer-only
     ".skyguard",
     "KNOWLEDGEBASE.local.md",
     "kb.local",                # the local knowledgebase's topic files
@@ -514,8 +528,54 @@ def check_shared_core(root: Path):
     yield "pinned shared-core bytes and inventory ({} files)".format(len(files)), None
 
 
+def check_codehair(root: Path):
+    """The vendored CodeHair (CageTV, MIT) is exactly what tools/codehair.lock.json pins: same inventory, same bytes,
+    a commit revision, and every local difference from upstream explained. Never imports the vendored code."""
+    try:
+        lock = json.loads((root / "tools/codehair.lock.json").read_text(encoding="ascii"))
+        if (lock.get("v") != 1 or lock.get("project") != "codehair"
+                or not re.fullmatch(r"[0-9a-f]{40}", lock.get("revision", ""))
+                or not isinstance(lock.get("files"), dict) or not lock["files"]
+                or not isinstance(lock.get("patched"), list)):
+            raise ValueError("invalid codehair lock")
+        files = lock["files"]
+        base = "tools/vendor/codehair/"
+        for need in ("LICENSE", "codehair/__init__.py", "codehair/cli.py", "codehair/vendor/mod_issue_finder.py"):
+            if base + need not in files:
+                raise ValueError("codehair lock lacks " + need)
+        for entry in lock["patched"]:
+            if (not isinstance(entry, dict) or entry.get("path") not in files
+                    or not str(entry.get("why", "")).strip()):
+                raise ValueError("codehair lock has an unexplained or unknown patch entry")
+            if entry.get("sha256") != files[entry["path"]]:
+                raise ValueError("codehair patch reason was not written for the shipped bytes: " + entry["path"])
+        vendor = root / "tools/vendor/codehair"
+        if not vendor.resolve().is_relative_to(root.resolve()):
+            raise ValueError("codehair resolves outside payload")
+        actual = {p.relative_to(root).as_posix() for p in vendor.rglob("*")
+                  if p.is_file() and "__pycache__" not in p.parts}
+        if actual != set(files):
+            missing, extra = sorted(set(files) - actual), sorted(actual - set(files))
+            raise ValueError("codehair file inventory differs from the lock: missing {} extra {}".format(
+                missing[:3], extra[:3]))
+        for rel, expected in files.items():
+            if (not rel.startswith(base) or "\\" in rel or ":" in rel
+                    or any(part in ("", ".", "..") for part in rel.split("/"))
+                    or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)):
+                raise ValueError("unsafe codehair lock entry")
+            path = root / rel
+            if (path.is_symlink() or not path.resolve().is_relative_to(vendor.resolve())
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != expected):
+                raise ValueError("codehair bytes differ: " + rel)
+    except (OSError, ValueError, TypeError) as exc:
+        yield "vendored CodeHair bytes and inventory", str(exc)
+        return
+    yield "vendored CodeHair bytes and inventory ({} files, {} patched)".format(len(files), len(lock["patched"])), None
+
+
 SECTIONS = {"build": check_build, "shape": check_shape, "hooks": check_hooks, "codex": check_codex,
-            "adapter": check_adapter, "guards": check_guards, "shared-core": check_shared_core}
+            "adapter": check_adapter, "guards": check_guards, "shared-core": check_shared_core,
+            "codehair": check_codehair}
 
 
 # ------------------------------------------------------------------ leaks

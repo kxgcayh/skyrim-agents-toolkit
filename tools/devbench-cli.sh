@@ -61,6 +61,17 @@
 #   bash tools/devbench-cli.sh gfx '{"op":"get","menu":"Dialogue Menu","path":"_root"}'
 #   bash tools/devbench-cli.sh dialogue '{"action":"inspect"}'
 #   bash tools/devbench-cli.sh tool menu '{"action":"accept"}'   # raw escape hatch: any tool, any JSON
+#   bash tools/devbench-cli.sh safe                       # is it safe to ACT right now? (SAFE / UNSAFE: why)
+#   bash tools/devbench-cli.sh describe Actor             # a script's functions and their parameters
+#   bash tools/devbench-cli.sh notify "text"              # a HUD notification in the game
+#   bash tools/devbench-cli.sh tools                      # the tools this DevBench offers
+#
+# exec, call, notify and tool (except read-only inspect/ping/capture) first run `safe` and refuse with
+# exit 7 (unsafe NOW: wait and retry) while a load is in progress, frames are not advancing (paused, or a load or
+# save holding the main thread), main-thread tasks are queued, any menu is open or the player is in a kill
+# move. Exit 4 stays DevBench's 400 (bad arguments: a retry will not help); exit 1 means DevBench did not answer
+# at all (the game is not running with a save loaded: retrying will not help either).
+# Override deliberately with --force right after the command (or DEVBENCH_FORCE=1).
 #
 # blockedBy: every reply lists open menus as `blockedBy`. Always-open HUD menus (BTPS Menu, BTPS Ovelay Menu,
 # CastingBar_Center/Left/Right, SkyParkour, TrueHUD, oxygenMeter2, HUD Menu) are stripped from the printed
@@ -235,6 +246,9 @@ dead_port() {
     fi
     echo "  The game must be RUNNING (a save loaded for world/Papyrus work). 'devbench-cli.sh wait'" >&2
     echo "  polls until it answers; VR can run headless through tools/vr-headless.sh." >&2
+    echo "  SE/AE on Windows: with the user's approval, start it with" >&2
+    echo "  python tools/skyrim-launch.py run --owner NAME --queue, then check that skse64.log" >&2
+    echo "  shows the DevBench plugin loaded (python tools/skse-load-status.py devbench)." >&2
 }
 
 # --- HTTP ------------------------------------------------------------------
@@ -242,14 +256,17 @@ dead_port() {
 #   504 = the main thread didn't run the task in time (busy load / stalled). The server is fine.
 #   400 = bad arguments (since 1.11.0 arg-type errors are 400, not 500).
 # Treating those as success -- or as a dead port -- sends you debugging the wrong thing.
-json_string() {
-    local value="$1"
-    value=${value//\\/\\\\}
-    value=${value//\"/\\\"}
-    value=${value//$'\n'/\\n}
-    value=${value//$'\r'/\\r}
-    value=${value//$'\t'/\\t}
-    printf '\"%s\"' "$value"
+json_string() { # $1 as a JSON string, quotes included; without jq, escaped here
+    if [ "${HAVE_JQ:-0}" -eq 1 ]; then jq -nc --arg s "$1" '$s'; return; fi
+    local s=$1 bs='\' q='"'
+    s=${s//"$bs"/"$bs$bs"}
+    s=${s//"$q"/"$bs$q"}
+    s=${s//$'\t'/"${bs}t"}
+    s=${s//$'\n'/"${bs}n"}
+    s=${s//$'\r'/"${bs}r"}
+    # Any other control character is invalid inside a JSON string: drop it.
+    s=$(printf '%s' "$s" | tr -d '\000-\010\013\014\016-\037')
+    printf '"%s"' "$s"
 }
 
 http_error_text() { # the server's own `error` text, plainly, on stderr
@@ -312,8 +329,57 @@ legacy_alive() {
     return 2
 }
 
+# --- Is it safe to ACT on the game right now? -------------------------------
+# A console command or Papyrus call landing mid-load, mid-save or during a kill move is how a live
+# session gets wedged (this install once hung on a save queued from here). Reads stay ungated.
+safe_check() {
+    local h1 h2 rc f1 f2 pend life st blocked km ret
+    h1=$(http GET /api/health); rc=$?
+    [ $rc -eq 5 ] && { echo "UNSAFE: this DevBench predates /api/health, so safety cannot be checked"; return 7; }
+    # 1 = DevBench did not answer (no game): the caller exits 1. Anything else (504 busy, HTTP error) is 7: unsafe now.
+    [ $rc -eq 0 ] || { [ $rc -eq 1 ] && return 1; return 7; }
+    sleep 0.5
+    h2=$(http GET /api/health) || { rc=$?; [ $rc -eq 1 ] && return 1; return 7; }
+    f1=$(printf '%s' "$h1" | jget '.frame'); f2=$(printf '%s' "$h2" | jget '.frame')
+    pend=$(printf '%s' "$h2" | jget '.pendingTasks'); life=$(printf '%s' "$h2" | jget '.lastLifecycle')
+    [ -n "$f2" ] || { echo "UNSAFE: /api/health carried no frame counter"; return 7; }
+    [ "${f2#-}" = "$f2" ] || { echo "UNSAFE: no save loaded (frame $f2)"; return 7; }
+    [ "$life" = "preLoadGame" ] && { echo "UNSAFE: a load is in progress (last lifecycle preLoadGame)"; return 7; }
+    [ "$f1" != "$f2" ] || { echo "UNSAFE: frames are not advancing ($f2): paused, loading or saving"; return 7; }
+    [ "${pend:-0}" = "0" ] || { echo "UNSAFE: the main thread has $pend task(s) queued"; return 7; }
+    st=$(post inspect '{"kind":"state"}') || { rc=$?; [ $rc -eq 1 ] && return 1; return 7; }
+    if [ "$HAVE_JQ" -eq 1 ]; then
+        blocked=$(printf '%s' "$st" | jq -r '[.blockedBy[]?.name] | join(", ")' 2>/dev/null)
+    else
+        blocked=$(printf '%s' "$st" | tr -d '\n' | sed -n 's/.*"blockedBy"[[:space:]]*:[[:space:]]*\[[^]]*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+    fi
+    # Every menu DevBench reports in blockedBy refuses (Journal, inventory and quick menu included): a write that
+    # is known to work with one open goes through --force, after checking the effect in game.
+    [ -z "$blocked" ] || { echo "UNSAFE: a menu is open ($blocked); --force if this write is known to work with it open"; return 7; }
+    km=$(post papyrus '{"action":"call","script":"Actor","function":"IsInKillMove","args":[],"self":{"form":"0x14"}}') || { rc=$?; [ $rc -eq 1 ] && return 1; return 7; }
+    ret=$(printf '%s' "$km" | jget '.returned')
+    [ "$ret" = "true" ] && { echo "UNSAFE: the player is in a kill move"; return 7; }
+    [ "$ret" = "false" ] || { echo "UNSAFE: the kill-move check gave no answer"; return 7; }
+    echo "SAFE (frame $f1 -> $f2, nothing queued, no menu open, no kill move)"
+}
+
+# Writes refuse unless safe; --force (or DEVBENCH_FORCE=1) is a deliberate, visible override.
+gate() {
+    [ "$FORCE" -eq 1 ] && { echo "NOTE: --force: safety check skipped" >&2; return 0; }
+    local out rc
+    out=$(safe_check); rc=$?
+    [ $rc -eq 0 ] && return 0
+    [ -n "$out" ] && echo "$out" >&2
+    # No answer at all is not "wait and retry": the game is not running (dead_port said so). Exit 1 as before 4.5.0.
+    [ $rc -eq 1 ] && exit 1
+    echo "  refusing to act; retry when \`devbench-cli.sh safe\` says SAFE, or pass --force deliberately" >&2
+    exit 7
+}
+
 while [ "${1:-}" = "--raw" ]; do RAW=1; shift; done   # --raw is global: accepted before the command too
 CMD="${1:-}"; shift 2>/dev/null || true
+FORCE=0; [ "${DEVBENCH_FORCE:-0}" = "1" ] && FORCE=1
+[ "${1:-}" = "--force" ] && { FORCE=1; shift; }
 
 # --- wait / fps helpers -----------------------------------------------------
 PH_CODE=""; PH_BODY=""
@@ -750,6 +816,9 @@ case "$CMD" in
   state)
       post inspect '{"kind":"state"}' | pretty ;;
 
+  safe)
+      safe_check ;;
+
   inspect)
       # inspect <kind> [key=value | {json object}]...  Extra args are merged into the request (formType=Actor,
       # radius=800, filter=..., limit=...). --grep <text> then filters `refs` client-side, case-insensitively.
@@ -786,6 +855,7 @@ case "$CMD" in
   exec)
       # Current servers return the fenced capture in the exec response.
       [ $# -ge 1 ] || { echo "usage: devbench-cli.sh exec \"<console command>\"" >&2; exit 1; }
+      gate
       cmd="$*"
       payload="{\"action\":\"exec\",\"command\":$(json_string "$cmd"),\"capture\":true}"
       result=$(post console "$payload"); rc=$?
@@ -806,6 +876,7 @@ case "$CMD" in
   call)
       # papyrus call: globals/native omit `self`; member functions pass it.
       [ $# -ge 2 ] || { echo "usage: devbench-cli.sh call <Script> <Function> [argsJson] [selfJson]" >&2; exit 1; }
+      gate
       script="$1"; func="$2"; args="${3:-[]}"; slf="${4:-}"
       [ "$F_VALUE" -eq 0 ] || need_jq "call --value"
       args=$(resolve_json "$args") || exit 4
@@ -1058,6 +1129,7 @@ case "$CMD" in
       # HUD narration -- the user cannot see this chat while in the headset. Narrate live tests
       # in-game so the whole sequence is self-explaining.
       [ $# -ge 1 ] || { echo "usage: devbench-cli.sh notify \"text\"" >&2; exit 1; }
+      gate
       payload="{\"action\":\"call\",\"script\":\"Debug\",\"function\":\"Notification\",\"args\":[$(json_string "$*")]}"
       post papyrus "$payload" | pretty ;;
 
@@ -1067,6 +1139,7 @@ case "$CMD" in
 
   tool)
       [ $# -ge 1 ] || { echo "usage: devbench-cli.sh tool <name> [json]" >&2; exit 1; }
+      case "$1" in inspect|ping|capture) ;; *) gate ;; esac
       post "$1" "${2:-}" | pretty ;;
 
   tools)
@@ -1120,10 +1193,10 @@ case "$CMD" in
       echo "$PORT" ;;
 
   ""|-h|--help|help)
-      sed -n '2,/^set -u/{ /^set -u/d; p; }' "$0" | sed 's/^# \{0,1\}//' ;;
+      awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0" ;;
 
   *)
       echo "Unknown command: $CMD" >&2
-      echo "Try: ping | alive | wait | health | quest | state | fps | inspect <kind> | exec | call | waitcall | form | coc | cellcycle | goto | msgbox | describe | notify | logmark | logdiff | tool | gfx | dialogue | tools | port" >&2
+      echo "Try: ping | alive | wait | health | quest | state | safe | fps | inspect <kind> | exec | call | waitcall | form | coc | cellcycle | goto | msgbox | describe | notify | logmark | logdiff | tool | gfx | dialogue | tools | port" >&2
       exit 1 ;;
 esac

@@ -136,7 +136,7 @@ before this toolkit.
   already ruled on. Both print the denominator first, sum their rows against independently counted totals, and print
   the not-shown row even when it is zero -- and both are mutation-tested, so a check that stopped biting fails CI.
 - **Dry-run workflow** -- All ESP and asset changes go through a preview pass first. Claude shows you exactly what it will do before touching anything.
-- **Claude Code skills** -- Slash commands like `/inspect-esp MyMod.esp`, `/port-to-vr`, and `/create-mod` that trigger guided workflows. Auto-loading context that injects critical Skyrim gotchas when Claude works with game files.
+- **Claude Code skills** -- Slash commands like `/inspect-esp MyMod.esp`, `/port-to-ae`, `/port-to-vr`, and `/create-mod` that trigger guided workflows. Auto-loading context that injects critical Skyrim gotchas when Claude works with game files.
 - **Requirements** -- **Claude Code 2.1.295+** when you use Claude Code (its guard hooks set `"onFailure": "block"`,
   so a guard that crashes or times out blocks the call; `setup.sh` refuses an older one). **Python 3.11+ is required**
   for the safety hooks and offline shared harness (tested on 3.11–3.13; without a suitable Python they refuse commands
@@ -172,6 +172,7 @@ None of these are bundled; setup walks you through any you pick.
 - **papyrus-triage / crash-triage** -- Papyrus log and CrashLogger dump triage. No install beyond Python 3; bundled (`tools/papyrus-triage.py`, `tools/crash-triage.py`).
 - **logging-registry** -- Read-only discovery of logging/debug controls, configured values and explicit coverage gaps. Search and compare saved inventories; [guide](docs/logging-registry.md), skill `logging-registry`.
 - **skse-load-status** -- what SKSE did with each plugin DLL at the last launch (loaded, incompatible, not an SKSE plugin) and the version each reports about itself, from `sksevr.log` / `skse64.log`. No install beyond Python 3; bundled (`tools/skse-load-status.py`).
+- **mod-verify** -- checks a built mod package before you publish it: missing masters, shipped `.pex` that does not match its `.psc`, plugin header and FormID problems, a Papyrus review, package layout and credentials left in the package (55 rules), with JSON and Markdown reports and `--baseline` to scope it to one release's change. Read-only. It runs [CodeHair](https://github.com/CageTV/codehair) by CageTV, vendored at a reviewed commit in `tools/vendor/codehair/` (`tools/codehair.lock.json`; the toolkit's changes to it are listed there with their reasons); the `mod-release-review` skill starts with it. No install beyond Python 3.11; Champollion is used when present. Bundled (`tools/mod-verify.py`).
 - **archive-triage** -- what a mod archive would change before you install it: each file NEW / SAME / CHANGED against what is installed, every destination shown and any outside `Data/` flagged; read-only. Bundled (`tools/archive-triage.py`); needs **7-Zip 26.00** (pinned in docs/installing-tools.md).
 - **mirror-launch-logs** -- one-shot, append-only copy of the SKSE, crash and Papyrus logs into `.claude/backups/log-mirror/`, so the next launch cannot rotate the evidence away; a replaced log keeps its previous copy. No install beyond Python 3; bundled (`tools/mirror-launch-logs.py`).
 - **housekeep** -- disk retention for agent output (`docs/RETENTION.md`): report, plan, then apply exactly the plan.
@@ -192,22 +193,27 @@ None of these are bundled; setup walks you through any you pick.
   version, not as text), and file contents from Nexus previews where Nexus serves them to the tool. Failures print
   `RESULT: COULD-NOT-CHECK` (exit 3), never a blank answer. Bundled (`tools/nexus.sh`, `tools/nexus-render.py`); needs
   your Nexus key.
+- **SkyLink AI** (optional) -- about 90 live in-game tools for your agent over MCP: quests, followers, inventory, the
+  player's build and its own "safe to act now" check. A **mod**, installed with your mod manager: **Nexus 175682**
+  (SE/AE) or **Nexus 195413** (the VR port); needs the .NET 10 Runtime. Registration and the recommended switch-off
+  of its save and load tools: [docs/skylink.md](docs/skylink.md).
 - **bench-vr** -- frame rate at fixed locations through DevBench, before and after a change, with `compare`; it pins
   timescale, hour, weather and god mode, discards each location's first window, and puts back god mode, timescale and
   hour even on failure. The forced weather and the player's location are left as they are, and every run says so
   (`LEFT AS IS (by design)`, with the start and end cell): reload your save to return. Read-only otherwise. Bundled
   (`tools/bench-vr.py`); needs DevBench and a running game.
 - **vr-headless** (Skyrim VR only) -- boots the game on SteamVR's null driver with no headset, so DevBench tests that
-  do not depend on head or hand position can run unattended; `off` restores `openvr_api.dll` and `steamvr.vrsettings`
-  byte-exact and verifies them; a file that changed after `on` is first copied, verified, into the run's
-  `changed-after-on-<stamp>/` folder, and the state file is kept as `state-closed-<stamp>.json`.
+  do not depend on head or hand position can run unattended. The launcher checks the prepared test context against
+  the live inputs and the queue turn. `off` restores what the test changed and leaves independent edits live. A
+  failed restore keeps its state and references; after a verified cleanup the state is kept as
+  `state-closed-<stamp>.json`.
   When SkyrimNet is installed, `on` backs up its database and `off` restores it after game exit. A change made
   after the test game was last seen requires `off --skyrimnet-db restore|keep`. A manual run has no process
   sightings, so a database write more than two minutes after `on` requires that decision. The backup store retains one
   copy of each database changed between runs.
   With Devkit controls present, headless runs save them, disable mouse look, and restore the controls on exit. Launch
   refuses unsafe or missing recorded controls before starting the runtime.
-  `run --desktop background|current` owns a whole session and restores in `finally` when safe. Retained launcher
+  `run --desktop background|current --owner NAME --queue` owns the session through verified cleanup. Retained launcher
   handles allow children to outlive short-lived launchers. A missing helper is dropped from the process census
   only after a native check proves that exact process exited. A live or unreadable helper still blocks startup. A current-desktop Steam handoff is observed for readiness
   without granting termination rights: close that SteamVR yourself before restoring. A simultaneous user launch cannot
@@ -235,7 +241,9 @@ DevBench is an optional SKSE mod installed through your mod manager. Its documen
 the newest release the docs were read against is **1.32.0** (2026-10-25, the recorded API/docs reference).
 It has been read against the upstream changelog and tool descriptions, not runtime-tested here. One behaviour
 changed in 1.25.0: a Papyrus `call` with an omitted optional argument is refused (400) unless the argument is passed or
-`fillNeutral:true` is sent. The VR Address Library metadata reference is
+`fillNeutral:true` is sent. The Address Library file depends on the runtime: SE 1.5.97 `version-1-5-97-0.bin`, AE 1.6+
+`versionlib-<game version>.bin` (both "Address Library for SKSE Plugins", Nexus 32444), VR
+`version-1-4-15-0.csv` ("VR Address Library for SKSEVR"). The VR Address Library metadata reference is
 **newest seen: 0.279.0**. These sightings do not change pins or recommend an upgrade;
 follow [installing-tools.md](docs/installing-tools.md) for verification and installation guidance.
 
@@ -825,7 +833,8 @@ caught two of its own guards asserting nothing.
 
 ## License
 
-MIT -- see [LICENSE](LICENSE). Two exceptions:
+MIT -- see [LICENSE](LICENSE). `tools/vendor/codehair/` is CageTV's CodeHair, also MIT, under its own copyright
+notice (`tools/vendor/codehair/LICENSE`). Two exceptions:
 - `tools/libloot/` carries libloot, the LOOT Team's library, as compiled wheels plus its complete source, under its own
   GPL-3.0-or-later license (`tools/libloot/NOTICE.md`, `tools/libloot/COPYING`). Only `tools/loot_advisor.py` uses it.
 - `tools/housecarl_integration/validator/` is the House Carl reader, built against House Carl's GPL-3.0-only
@@ -845,8 +854,10 @@ MIT -- see [LICENSE](LICENSE). Two exceptions:
 - [FallrimTools / ReSaver](https://www.nexusmods.com/skyrimspecialedition/mods/5031) -- save-file (.ess) parsing library driven headlessly by the ReSaver CLI
 - [ReSaver++ / ReSaver Plus](https://github.com/Tonycubed2/ResaverPP) by Tonycubed2 (Apache-2.0) -- the C++ port of Mark Fairchild's ReSaver behind the opt-in native ReSaver backend; built locally from a pinned commit plus the toolkit's patches (`tools/resaver-plus/NOTICE.md`), with LZ4 (Yann Collet) and miniz (Rich Geldreich) linked into its CLI
 - [libloot](https://github.com/loot/libloot) by the LOOT Team (GPL-3.0-or-later) -- the library behind LOOT; `tools/loot_advisor.py` asks it for LOOT's order and masterlist messages, read-only
+- [SkyLink AI](https://www.nexusmods.com/skyrimspecialedition/mods/175682) and its [VR port](https://www.nexusmods.com/skyrimspecialedition/mods/195413) -- the live MCP help desk `docs/skylink.md` registers
 - [DevBench](https://www.nexusmods.com/skyrimspecialedition/mods/181326) by alandtse ([source](https://github.com/alandtse/devbench)) -- the live in-game REST/MCP channel the `devbench-cli.sh` wrapper drives
 - [@aaronputty](https://github.com/aaronputty) ([fork](https://github.com/aaronputty/putty-skyrim-claude-toolkit)) -- the MO2 path-detection insight that shaped v3.4, and the devcontainer + `docs/container-vs-windows.md` foundation for v3.5
+- [CodeHair](https://github.com/CageTV/codehair) by CageTV (MIT) -- the mod package checker behind `tools/mod-verify.py`, vendored with its Papyrus engine (the former mod-issue-finder); offered to the toolkit by its author
 - [Claude Code](https://claude.ai/code) by Anthropic
 
 ## Development CI

@@ -687,6 +687,9 @@ REGISTRY = [
     {"name": "CrashLoggerSSE", "upstream": ("github", "alandtse/CrashLoggerSSE"), "nexus": ("skyrimspecialedition", 59818),
      "not_delivered": "a game mod the user installs with their own mod manager; the toolkit never installs or names a version of it; crash-triage reads the dumps of whatever version is installed"},
     {"name": "SKSE VR", "upstream": ("nexus", "skyrimspecialedition", 30457), "not_delivered": "a game mod the user installs with their own mod manager; the toolkit never installs or names a version of it"},
+    # The SE/AE counterparts of the two VR entries above (SKSE plugins such as DevBench need them on SE/AE).
+    {"name": "SKSE64", "upstream": ("nexus", "skyrimspecialedition", 30379), "not_delivered": "a game mod the user installs with their own mod manager; the toolkit never installs or names a version of it"},
+    {"name": "Address Library for SKSE Plugins", "upstream": ("nexus", "skyrimspecialedition", 32444), "not_delivered": "a game mod the user installs with their own mod manager; the toolkit never installs or names a version of it"},
     {"name": "Champollion", "pins": [("regex", PINNED_DOWNLOADS, r"kxgcayh/Champollion>[^\n]*?commit `(?P<v>[0-9a-f]{40})`")],
      "upstream": ("github-head", "kxgcayh/Champollion"),   # the fork publishes no releases or tags: pinned to a main commit
      "refs": [{"pattern": r"(?:kxgcayh/Champollion\S*(?: fork)? (?:at |\()?commit |Champollion checkout )(?P<v>[0-9a-f]{7,40})\b",
@@ -814,7 +817,7 @@ REGISTRY = [
 # Names the manual audit (2026-10-05) covered; tests/test_thirdparty_audit.py holds the registry to this floor.
 # Every entry either reads a pin from the repo or says why the toolkit never delivers it (tests hold this).
 AUDIT_FLOOR = ("Spriggit", ".NET SDK", "Node.js", "Python", "AutoMod", "PyNifly", "DevBench", "VR Address Library",
-               "CrashLoggerSSE", "SKSE VR", "Champollion", "Caprica", "xeditlib", "zEdit", "koffi", "PyFFI",
+               "CrashLoggerSSE", "SKSE VR", "SKSE64", "Address Library for SKSE Plugins", "Champollion", "Caprica", "xeditlib", "zEdit", "koffi", "PyFFI",
                "ReSaver (FallrimTools)", "ReSaver Plus (ReSaverPP)",
                "NifSkope", "Blender (4.2 LTS)", "Cathedral Assets Optimizer", "BSArch",
                "Mod Organizer 2", "Vortex", "Codex CLI", "Claude Code", "devcontainer base image",
@@ -1615,6 +1618,9 @@ _BSARCH_HOST = ("build prerequisite of tools/bsarch-native named for the user's 
                 "the package manager); lz4 is linked statically and the build pins and hash-records every source it "
                 "compiles, so the binary does not depend on which lz4 the user's package manager installed")
 DELIVERY_EXEMPT = [
+    ("tools/vendor/codehair/codehair/spriggit.py", "dotnet-tool", r"dotnet tool install --global Spriggit\.CLI",
+     "vendored CodeHair's own hint, printed only when its optional --lines finds no spriggit on PATH; kept as "
+     "upstream wrote it (tools/codehair.lock.json). The toolkit's pinned Spriggit install is the README's"),
     ("docs/getting-started.md", "npm", r"npm install -g @anthropic-ai/claude-code", _CLAUDE),
     ("kb/esp-xedit.md", "dotnet-tool", r"a `dotnet tool update` on an SDK 6/8/9 machine failed",
      "records the failure that motivated the pin; the instruction two lines up is pinned"),

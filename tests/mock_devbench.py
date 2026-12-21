@@ -34,7 +34,12 @@ def _tick() -> int:
 def health_body() -> dict:
     n = _tick()
     common = {"pid": 4242, "port": PORT, "exe": "SkyrimVR.exe", "vr": True}
-    if MODE in ("running", "bench"):
+    if MODE == "loading":
+        # Frames tick on the loading screen, but the last lifecycle event is the load starting.
+        return {"ok": True, "lastLifecycle": "preLoadGame", "frame": 1000 + n * 90,
+                "lastTaskFrame": 990 + n * 90, "pendingTasks": 0, **common}
+    if MODE in ("running", "bench", "blocked", "killmove", "busy504",   # busy504: health answers, tools 504
+                "capture", "incomplete", "echo", "strict"):
         return {"ok": True, "lastLifecycle": "postLoadGame", "frame": 1000 + n * 90,
                 "lastTaskFrame": 990 + n * 90, "pendingTasks": 0, **common}
     if MODE == "paused":
@@ -134,6 +139,8 @@ def _sim_post(path: str, body: dict):
         fn, self_ = body.get("function"), (body.get("self") or {}).get("form")
         if self_ == "0x16000999":
             return 400, {"error": "form '0x16000999' not found", "code": 400}
+        if fn == "IsInKillMove":
+            return 200, {"returned": False}
         if fn == "Is3DLoaded":
             return 200, {"returned": bool(_sim["moved"]) if self_ == "0x160012F7" else True}
         if fn == "GetAngleZ":
@@ -211,6 +218,11 @@ class Handler(BaseHTTPRequestHandler):
             if MODE == "strict":  # a real server rejects invalid JSON; the lenient modes hide a malformed payload
                 return self._send(400, {"error": "invalid JSON", "code": 400})
             body = {}
+        if MODE in ("capture", "incomplete", "echo", "strict"):   # the write gate's own probes see a safe game
+            if self.path == "/api/tool/papyrus" and body.get("function") == "IsInKillMove":
+                return self._send(200, {"called": True, "returned": False, "returnedType": "Bool"})
+            if self.path == "/api/tool/inspect" and body == {"kind": "state"}:
+                return self._send(200, {"plugin": "devbench", "playerLoaded": True, "frame": 2000 + _tick() * 90})
         if MODE == "strict":
             if body.get("function") == "Reject":
                 return self._send(400, {"error": "arg 1: expected Float got Int", "code": 400})
@@ -228,14 +240,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"path": self.path, "args": body})
         if MODE == "bench":
             return self._bench(body)
+        if os.environ.get("MOCK_LOG"):
+            with open(os.environ["MOCK_LOG"], "a", encoding="utf-8") as fh:
+                fh.write(self.path + " " + json.dumps(body) + "\n")
         if MODE == "sim":
             return self._send(*_sim_post(self.path, body))
+        if self.path == "/api/tool/papyrus" and body.get("function") == "IsInKillMove":
+            return self._send(200, {"called": True, "returned": MODE == "killmove", "returnedType": "Bool"})
         if self.path == "/api/tool/ping":
             return self._send(200, {"ok": True})
         if self.path == "/api/tool/inspect":
             # Legacy path: the main-thread frame counter, advancing.
-            return self._send(200, {"plugin": "devbench", "vr": True,
-                                    "playerLoaded": True, "frame": 2000 + _tick() * 90})
+            state = {"plugin": "devbench", "vr": True, "playerLoaded": MODE != "notingame", "frame": 2000 + _tick() * 90}
+            if MODE == "blocked":
+                state["blockedBy"] = [{"name": "Tutorial Menu", "hint": "menu accept"}]
+            return self._send(200, state)
         self._send(200, {"ok": True})
 
 

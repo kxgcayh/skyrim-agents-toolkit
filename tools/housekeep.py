@@ -96,7 +96,7 @@ DEFAULTS = {
                         "CMakeFiles", "vcpkg_installed", "buildtrees"],
     "build_exts": [".obj", ".pch", ".ilk", ".iobj", ".ipdb", ".tlog", ".idb"],
     "active_hours": 48,
-    # code fingerprint (housekeep_daily.code_sha256: housekeep, housekeep_archive, housekeep_backups, housekeep_daily) whose
+    # code fingerprint (housekeep_daily.code_sha256 over every file in housekeep_daily.CODE_FILES) whose
     # dry-run output the user has reviewed. housekeep_daily.py APPLIES only
     # when the code still matches; otherwise it dry-runs and writes REVIEW-NEEDED.md (2026-10-28: a new rule acted
     # on its first run, unreviewed, and took a library a live build needed).
@@ -130,7 +130,9 @@ DEFAULTS = {
     "temp_prefixes": ["skyrim-harness-", "python-free-path-", "toolkit-nojq-", "toolkit-plugins-",
                       "toolkit-localappdata-", "toolkit-loadorder-", "toolkit-precedence-", "t11-nohome-",
                       "p6t11-nohome-", "p6t12-nohome-", "p6fixA-nohome-", "p6fixA-i1-", "p6fixA-b1-",
-                      "hc-xedit-", "modinst_", "git-restore-base-nohome-"],
+                      "hc-xedit-", "modinst_", "codehair-dec-", "codehair-hash-", "codehair-mif-",
+                      "codehair-mut-", "codehair-papyrus-", "codehair-pkg-", "codehair-sec-",
+                      "codehair-spriggit-", "codehair-test-", "mod-issue-finder-selftest-", "git-restore-base-nohome-"],
     "temp_after_hours": 24,           # nothing in the dir or its direct children newer than this
     "sweep_every_hours": 6,           # session start launches a sweep at most this often
     "codex_sessions_warn_gib": 5,     # session note when ~/.codex/sessions passes this
@@ -291,7 +293,10 @@ def evidence_links(cfg) -> set:
         return links
     flags = re.I if os.name == "nt" else 0
     start_re = re.compile("(?:{})/".format("|".join(prefixes)), flags) if prefixes else None
-    budget = 8 * 1024 * 1024
+    # Root and document patterns, decoded views and repeated log entries can all yield the same
+    # suffix. Bound the matching text visited separately from the candidate prefixes we expand.
+    seen = set()
+    work = budget = 8 * 1024 * 1024
     for doc in cfg["evidence_docs"]:
         p = _abs(cfg, doc)
         if not p.is_file():
@@ -312,15 +317,26 @@ def evidence_links(cfg) -> set:
         views = {text, unquote(text)}
         views |= {re.sub(r"\\([!\"#$%&'()*+,./:;<=>?@\[\]^_`{|}~\\-])", r"\1", s) for s in tuple(views)}
         for view in views:
-            for line in view.splitlines():
+            for number, line in enumerate(view.splitlines(), 1):
                 for pattern, base in ((start_re, cfg["root"]), (doc_re, p.parent)):
                     if pattern is None:
                         continue
                     for start in pattern.finditer(line):
-                        tail = line[start.start():]
-                        if len(tail) > 32768:
+                        length = len(line) - start.start()
+                        if length > 32768:
                             raise ProtectionUnavailable(
-                                "an evidence reference line in {} is too long to read safely".format(doc))
+                                "an evidence reference line in {}:{} is too long to read safely".format(doc, number))
+                        work -= length
+                        if work < 0:
+                            raise ProtectionUnavailable(
+                                "too much matching text for evidence discovery in {}:{}".format(doc, number))
+                        tail = line[start.start():]
+                        # The base matters even for identical text. Keep the tail case-sensitive so
+                        # distinct literal spellings still get exactly the same cuts as before.
+                        identity = (base, tail)
+                        if identity in seen:
+                            continue
+                        seen.add(identity)
                         ends = [i for i, ch in enumerate(tail) if ch.isspace() or ch in ")]\"'`<>|.,;:*"]
                         for end in ends + [len(tail)]:
                             candidate = tail[:end]
@@ -330,7 +346,7 @@ def evidence_links(cfg) -> set:
                                 links.add(_key(q if q.is_absolute() else base / q))
                             if budget < 0 or len(links) > 50000:
                                 raise ProtectionUnavailable(
-                                    "evidence references in {} exceed the safe discovery bound".format(doc))
+                                    "evidence references in {}:{} exceed the safe discovery bound".format(doc, number))
     return links
 
 
@@ -2074,8 +2090,9 @@ def session(cfg, state: Path) -> int:
         notes.append("worktree inventory unavailable: {}".format(exc))
         r["failed"] += 1
     review = cfg["root"] / ".claude" / "diag" / "housekeep" / "REVIEW-NEEDED.md"
-    if review.is_file() and not daily_due:          # a run that just happened already said so in its summary
-        notes.append("housekeep code changed: the daily run only PLANNED; read {} and approve it".format(review))
+    note = None if daily_due else _review_note(cfg, review)              # a run just now said so already
+    if note:
+        notes.append(note)
     alerts = cfg["root"] / ".claude" / "diag" / "housekeep" / "alerts.txt"
     try:
         if time.time() - alerts.stat().st_mtime < 36 * 3600:
@@ -2109,6 +2126,31 @@ def _daily_module():
 
 
 # --------------------------------------------------------------------------- report
+
+def _review_note(cfg, review):
+    """The session-start line about unapproved housekeep code, or None. The review file is kept after approval and
+    names the code it planned with (review 2026-12-08: a review written for older code was offered as the current
+    one, and approving the sha in it approved nothing new)."""
+    if not cfg.get("daily_enabled") or _code_approved(cfg):
+        return None
+    try:
+        daily = _daily_module()
+        current = daily.code_sha256()
+        planned = review.is_file() and "`{}`".format(current) in review.read_text(encoding="utf-8")
+    except Exception:
+        planned, current = False, None
+    if planned:
+        return "housekeep code changed: the daily run only PLANNED; read {} and approve it".format(review)
+    return "housekeep code changed since you approved it; the next daily run will only plan and write {}".format(review)
+
+
+def _code_approved(cfg) -> bool:
+    """Whether the housekeep code matches its approval. Unknown counts as not approved, so the note still shows."""
+    try:
+        return _daily_module().approved(cfg)
+    except Exception:
+        return False
+
 
 def dir_size(p: Path) -> int:
     """Report only, so unlike walk_files it steps over a link or a file another program just removed."""

@@ -48,10 +48,14 @@ _COMMAND_KEYS = ("command", "cmd", "chars", "script")
 def _quote(arg: str, shell: str) -> str:
     """One argv element as one shell word. Single quotes in both shells: bash closes and reopens around an
     embedded quote, PowerShell doubles it."""
-    if arg and (shlex.quote(arg) == arg if shell == "bash" else _SAFE_PS.match(arg)):
+    # A bare --% is PowerShell's stop-parsing token (the rest of the line goes on verbatim), so it is quoted.
+    if arg and (shlex.quote(arg) == arg if shell == "bash" else (_SAFE_PS.match(arg) and arg != "--%")):
         return arg
     if shell == "bash":
         return shlex.quote(arg)
+    # Only the ASCII quote is doubled. PowerShell also ends a single-quoted string at U+2018-U+201B, but the guard's
+    # tokenizer reads a doubled one as an ASCII quote, so doubling them made it judge a different path from the one
+    # that runs (4.4.2 review F1). Left single, such an argument breaks the command and the guard refuses it.
     return "'" + arg.replace("'", "''") + "'"
 
 

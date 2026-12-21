@@ -296,8 +296,8 @@ and every other backslash is simply dropped. Measured on this toolkit's own
 `setup.sh`:
 
 ```
-supplied  C:\Users\testuser\AppData\Local\Microsoft\WinGet\Links\jq.exe
-produced  C:SERS<TAB>ESTUSERAPPDATAocalmicrosoftwingetinksjq.exe
+supplied  C:\Users\%USERNAME%\tools\Local\Links\jq.exe
+produced  C:SERS%USERNAME%<TAB>OOLSocalinksjq.exe
 ```
 
 There is no error and no non-zero exit -- the substitution "succeeds" and writes

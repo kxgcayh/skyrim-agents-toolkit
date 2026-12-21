@@ -128,6 +128,43 @@ Ranked by what an agent can do through the route, the uncovered routes to close 
    is judged too, not allowed unjudged (row `p8t6-mcp-devbench-after-double-underscore`).
 4. **C9 worktree tools**, **C13** and **C17**: lower impact; record and watch.
 
+## Game starts go through the launch queue (2026-12-09): S-LAUNCH-OUTSIDE-QUEUE
+
+Every agent start of Skyrim goes through the shared launch queue: Skyrim VR with `python tools/vr-headless.py run ...
+--queue`, Skyrim SE/AE with `python tools/skyrim-launch.py run --owner NAME --queue`. Both wait for a turn and back
+up what the test changes (user rulings 2026-12-09). The instruction files say so; this rule is
+the NARROW backstop: it refuses a shell command that itself STARTS Skyrim VR / SE, an SKSE loader or SteamVR (a Steam
+`rungameid`/`-applaunch` for 611670, 489830, 72850 or 250820; the program in command position or handed to `start`,
+`cmd /c`, `Start-Process` (its `-FilePath` or first positional argument), `Invoke-Item` or `&`; also inside `bash -c`
+and `pwsh -Command` text). Since 4.5.0 it also refuses a store start of Skyrim SE/AE: GOG Galaxy's `/command=runGame`
+with the game's GOG id (1711230643, or the Anniversary Upgrade's 1162721350; the shortcut form is documented by the
+community, not by GOG) and an Epic `com.epicgames.launcher://apps/...?action=launch` link for its app, run by
+`GalaxyClient`, `EpicGamesLauncher`, `explorer` or a Steam-style runner. It never refuses a command that only names one: tasklist, Get-Process, hashes, copies,
+greps, assignments of a string, heredoc and here-string bodies. MEASURED 2026-12-09 over the maintainer's recorded Claude Code
+shell commands: 7 of 60,741 Skyrim commands refused, all of them real direct starts of SteamVR or the SKSE loader, and
+none of the ordinary commands from other projects (the only refusals there were real SteamVR starts). Known limits (4.5.0 review A-L2), each a start this rule does not see: a script file that starts the
+game when run (`python runner.py`), a path held in a variable, `python -c` with `os.startfile`/`Popen`, a single `&`
+background start (`sleep 1 & ./sksevr_loader.exe`), the text inside `cmd /c "..."`, a bash heredoc or PowerShell here-string body (none of its text is judged, not even a `$(...)` in it), a process substitution `<(...)`, a program named by a substitution (`& $(Join-Path $g SkyrimVR.exe)`), `explorer.exe ...SkyrimVR.exe` and `rundll32 url.dll,FileProtocolHandler
+steam://...`. A `$(...)` substitution (and a bash backtick pair), also inside double quotes, IS judged as a command of its own; in PowerShell a backtick is an escape. The launchers' own held-turn checks cover their routes, and the instructions name the queue as the only way.
+The refusal names a route that works per runtime: Skyrim VR through `vr-headless.py run ... --queue`, SE/AE through
+`skyrim-launch.py run ... --queue`; a user's own play session is started by the user (`shared_claims.py bind-play`). Fail open with an audit line (`tools/skyguard/queue_launch.py`), like
+the rule below. OpenCode reaches both 2026-12-09 rules through the same portable engine (no OpenCode-specific test
+yet); Antigravity's adapter runs the same engine (`run.py neutral pre-tool`), so it reaches them too, with no
+Antigravity-specific test yet.
+
+## Game files a running test holds (2026-12-09): W-GAME-FILE-HELD / S-GAME-FILE-HELD
+
+A queued test can list GAME files (`--game-file`, SkyrimNet settings): files its game rewrites during the run. After
+the game closes they are reset to their original whatever changed them, so an edit another session made to one
+during the run would be undone (kept in the test's journal as `NNNN.after-run`, but easy to miss). While a test
+holds such a file (from its queue turn until its restore, read from the launch ledger), an agent's Edit/Write/patch
+of it and a shell write primitive or copy onto it (writes.py's targets) are refused; reads and copies FROM it are
+not. Known limits: the user's own edits outside an agent, writes a test runner makes from inside its own process, and
+a path held in a variable are not seen; nor are (4.5.0 review A-L3) a shell `rm`/`mv` of a held file, a path that
+resolves to nothing comparable (an 8.3 short name, a mapped drive or junction to the file), and MCP tools that write
+files. The test's own agent session is refused like any other (no session id reaches the queue). Fail open with an
+audit line (`tools/skyguard/held_files.py`).
+
 ## No detached launches (4.3): S-NO-DETACHED-LAUNCH / W-NO-DETACHED-LAUNCH
 
 A process started with Windows `DETACHED_PROCESS` (0x00000008) has no console, so every console program it starts

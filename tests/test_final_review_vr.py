@@ -1,4 +1,5 @@
 """Release-review P1/P2/P3/P4: synthetic ownership, plus a real disposable Python child."""
+import traceback
 import ctypes
 import os
 import subprocess
@@ -106,15 +107,21 @@ def test_launcher_exiting_between_snapshots_is_not_a_refusal(tree, world, monkey
     mod = tree["mod"]
     mod.cmd_on()
     read = world.read
+    seen = [0]
     def race():
         found = read()
+        # The queue turn's idle check (game_idle) reads the process list too; count only the launch's reads (4.5.0 CI).
+        if any(f.name == "game_idle" for f in traceback.extract_stack()):
+            return found
+        seen[0] += 1
         # Visible to Get-Process, already gone in CIM and the confirming re-read.
-        if world.reads == 3:
+        if seen[0] == 3:
             return found + [proc(90, "vrstartup", str(tree["vr"] / "bin/win64/vrstartup.exe"))]
         return found
     world.roots_visible = False
     monkeypatch.setattr(mod, "read_processes", race)
     assert mod.cmd_launch("background")["started"]
+    assert seen[0] >= 3, "the race was never injected: the read counting moved again"
     assert not mod.load_state()["session"].get("ownership_refused")
 
 
@@ -166,13 +173,15 @@ def test_devbench_skill_describes_kept_state():
         assert "ownership or placement refusal" in text
         assert "observed SteamVR" in text
         assert "not loading, then attempts restoration under the same checks" in text
-        assert "restores byte-exact only once no owned or observed runtime remains" in text
+        # 4.5.0: off undoes the test's changes and keeps independent edits (no longer byte-exact)
+        assert "(keeping other sessions' edits) only once no owned or observed runtime remains" in text
 
 
 def test_launcher_race_accepts_equivalent_native_and_census_timestamps(tree, world, monkeypatch):
     import vr_background_desktop as d
     mod = tree["mod"]
     make, read = world.make_desktop, world.read
+    seen = [0]
     def native_format(*a, **k):
         desk = make(*a, **k)
         start = desk.start
@@ -184,7 +193,11 @@ def test_launcher_race_accepts_equivalent_native_and_census_timestamps(tree, wor
         return desk
     def race():
         found = read()
-        if world.reads == 3:
+        # Count only the launch's reads: the queue turn's idle check (game_idle) reads the list too (4.5.0 review).
+        if any(f.name == "game_idle" for f in traceback.extract_stack()):
+            return found
+        seen[0] += 1
+        if seen[0] == 3:
             return found + [proc(90, "vrstartup", str(tree["vr"] / "bin/win64/vrstartup.exe"))]
         return found
     world.roots_visible = False
@@ -192,3 +205,4 @@ def test_launcher_race_accepts_equivalent_native_and_census_timestamps(tree, wor
     monkeypatch.setattr(mod, "read_processes", race)
     mod.cmd_on()
     assert mod.cmd_launch("background")["started"]
+    assert seen[0] >= 3, "the race was never injected: the read counting moved again"

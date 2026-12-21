@@ -6,6 +6,7 @@ in one place. Rule modules are called, never edited, from this file.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import posixpath
 import re
@@ -239,12 +240,56 @@ def _detached(req, audit) -> Optional[Verdict]:
     return Verdict("deny", reason, code=codes.rule_code(rid))
 
 
+def _outside_queue(req, audit) -> Optional[Verdict]:
+    """S-LAUNCH-OUTSIDE-QUEUE (2026-12-09): a shell command that itself starts Skyrim, its SKSE loader or SteamVR.
+    Fail open, never silently, like _detached: queue_launch.py's docstring says why."""
+    if req.kind != "shell":
+        return None
+    rid = "S-LAUNCH-OUTSIDE-QUEUE"
+    hook = rules.RULES[rid]["hook"]
+    try:
+        from . import queue_launch
+        hit = queue_launch.finding(req)
+    except Exception as exc:  # noqa: BLE001 -- fail open, never silently: the audit log names the broken check
+        audit.log(hook, "FAILED", "the launch-outside-queue check raised {} -- this call was NOT judged for a game "
+                  "start".format(type(exc).__name__))
+        return None
+    if not hit:
+        return None
+    reason = rules.message(rid, op=hit)
+    audit.rule(hook, rid, "deny", reason)
+    return Verdict("deny", reason, code=codes.rule_code(rid))
+
+
+def _held_game_file(req, audit) -> Optional[Verdict]:
+    """W-/S-GAME-FILE-HELD (2026-12-09): an edit to a game file a running test holds; its restore would undo the edit.
+    Fail open, never silently, like _outside_queue: held_files.py's docstring says why."""
+    if req.kind not in ("write", "shell"):
+        return None
+    rid = "W-GAME-FILE-HELD" if req.kind == "write" else "S-GAME-FILE-HELD"
+    hook = rules.RULES[rid]["hook"]
+    try:
+        from . import held_files
+        hit = held_files.finding(req)
+    except Exception as exc:  # noqa: BLE001 -- fail open, never silently: the audit log names the broken check
+        audit.log(hook, "FAILED", "the held-game-file check raised {} -- this call was NOT judged for an edit a test "
+                  "restore would undo".format(type(exc).__name__))
+        return None
+    if not hit:
+        return None
+    reason = rules.message(rid, op="{} (test owner {})".format(ntpath.basename(hit[0].replace("/", "\\")), hit[1]))
+    audit.rule(hook, rid, "deny", reason)
+    return Verdict("deny", reason, code=codes.rule_code(rid))
+
+
 def with_detached(v: Verdict, req, audit) -> Verdict:
-    """V, refused instead when this call's code launches a process detached (an already refused call stays as it is)."""
+    """V, refused instead when this call's code launches a process detached, (a shell call) starts the game
+    outside the launch queue, or edits a game file a running test holds. An already refused call stays as it is."""
     if v.decision == "deny":
         return v
-    refused = _detached(req, audit)
-    return v if refused is None else combine([v, refused])
+    refused = [r for r in (_detached(req, audit), _outside_queue(req, audit), _held_game_file(req, audit))
+               if r is not None]
+    return v if not refused else combine([v, *refused])
 
 
 def _rules(req, roots_fn, audit) -> Verdict:

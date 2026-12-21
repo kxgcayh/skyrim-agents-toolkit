@@ -2,6 +2,7 @@
 """Skyrim's offline generic Action v1 entry; host adapters own blocking transport."""
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -10,7 +11,16 @@ sys.dont_write_bytecode = True
 from modding_harness import contracts, generic, telemetry
 from skyguard import portable, save_store
 
+#: Names a Windows Python must not pass on to a Git Bash it starts. Git Bash exports its working folder as PWD, and
+#: MSYS rewrites it to the drive form (C:/...) when it starts Python; a bash started from here trusts an inherited PWD
+#: that names its folder, so its `pwd` (and setup.sh's) says C:/... instead of /c/... (upstream 4.4.3).
+INHERITED_SHELL_DIRS = ("PWD", "OLDPWD")
+
+
 def main(argv=None):
+    if os.name == "nt":
+        for name in INHERITED_SHELL_DIRS:
+            os.environ.pop(name, None)
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check")

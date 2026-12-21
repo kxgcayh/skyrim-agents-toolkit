@@ -1,0 +1,836 @@
+"""shared_claims launch queue, vr-headless --queue helpers and the devbench_own guard (fake processes, temp ledger)."""
+import json, os, sys, importlib.util
+from pathlib import Path
+import pytest
+REPO = Path(__file__).resolve().parent.parent
+TOOLS = REPO / "tools"
+sys.path.insert(0, str(TOOLS))
+import shared_claims as sc
+import devbench_own as dbo
+
+ME = os.getpid()
+
+
+@pytest.fixture
+def L(tmp_path, monkeypatch):
+    led = tmp_path / "claims.json"
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(led))
+    monkeypatch.setenv("SHARED_CLAIMS_LOCK", str(tmp_path / "claims.lock"))
+    return led
+
+
+@pytest.fixture(autouse=True)
+def no_machine_pin(tmp_path, monkeypatch):
+    """The real machine pin (if this machine has one) must not decide these tests; the pin tests set their own."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
+
+
+def _pin(ledger):
+    pin = sc.machine_pin_path()
+    pin.parent.mkdir(parents=True, exist_ok=True)
+    pin.write_text(json.dumps({"ledger": str(ledger)}), encoding="utf-8")
+    return pin
+
+
+live = lambda pid, start: True
+none = lambda: []
+
+
+def test_a_private_ledger_cannot_join_the_queue_or_take_a_turn_when_the_machine_is_pinned(L, tmp_path):
+    _pin(tmp_path / "the-real-ledger.json")
+    for call in (lambda: sc.enqueue("x4run", "test", ME, "background", alive=live, files=[]),
+                 lambda: sc.take_turn("x4run", alive=live, games=none),
+                 lambda: sc.dequeue("x4run", alive=live)):
+        with pytest.raises(sc.Refused, match="launch ledger is"):
+            call()
+    assert not L.exists()
+
+
+def test_the_pinned_ledger_queues_normally(L):
+    _pin(L)
+    sc.enqueue("a", "test", ME, "background", alive=live, files=[])
+    assert [t["owner"] for t in sc.queue_status(alive=live)] == ["a"]
+
+
+def test_slot_claims_may_still_use_their_own_ledger_under_a_pin(L, tmp_path):
+    L.write_text('{"active_shared_config_owner": null, "active_live_test_owner": null}', encoding="utf-8")
+    _pin(tmp_path / "the-real-ledger.json")
+    sc.claim("active_shared_config_owner", "gateway", "test", session="gateway")
+    sc.release("active_shared_config_owner", "gateway")
+
+
+def test_an_unreadable_pin_refuses_instead_of_falling_back(L):
+    pin = sc.machine_pin_path()
+    pin.parent.mkdir(parents=True, exist_ok=True)
+    pin.write_text("{not json", encoding="utf-8")
+    with pytest.raises(sc.Refused, match="unreadable"):
+        sc.enqueue("a", "test", ME, "background", alive=live, files=[])
+
+
+def test_fifo_and_turn_claims_both_slots_bound_to_pid(L):
+    sc.enqueue("a", "r", ME, "background", approved_at="t0", alive=live, files=[])
+    sc.enqueue("b", "r", ME, "background", alive=live, files=[])
+    # b is second: must wait even though the install is free (red if FIFO is ignored)
+    s = sc.take_turn("b", alive=live, games=none)
+    assert s["turn"] is False and s["position"] == 2 and "ahead" in s["waiting_for"]
+    t = sc.take_turn("a", alive=live, games=none)
+    assert t["turn"] and t["approved_at"] == "t0"
+    led = sc.Ledger(L)
+    for slot in sc.SLOTS:
+        assert led.value[slot] == "a" and led.details(slot)["pid"] == ME and led.details(slot)["reason"].startswith("queued launch")
+    # a's ticket is gone; b is now head but slots are held by a (red if held slots are ignored)
+    s = sc.take_turn("b", alive=live, games=none)
+    assert s["turn"] is False and "slot held" in s["waiting_for"]
+
+
+def test_game_running_blocks_turn(L):
+    sc.enqueue("a", "r", ME, "background", alive=live, files=[])
+    s = sc.take_turn("a", alive=live, games=lambda: ["skyrimvr.exe"])
+    assert s["turn"] is False and "game or VR running" in s["waiting_for"]
+
+
+def test_dead_ticket_never_blocks(L):
+    sc.enqueue("dead", "r", ME, "background", alive=live, files=[])
+    sc.enqueue("b", "r", ME, "background", alive=live, files=[])
+    dead_only = lambda pid, start: False if False else True
+    # mark 'dead' ticket dead by editing its pid_start so our fake alive says no
+    v = json.loads(L.read_text()); v[sc.QUEUE][0]["pid_start"] = "gone"; L.write_text(json.dumps(v))
+    alive = lambda pid, start: start != "gone"
+    t = sc.take_turn("b", alive=alive, games=none)
+    assert t["turn"] is True
+    assert sc.queue_status(alive=alive) == []
+
+
+def test_reentrant_enqueue_and_dequeue(L):
+    a1 = sc.enqueue("a", "r", ME, "background", alive=live, files=[])
+    a2 = sc.enqueue("a", "r", ME, "background", alive=live, files=[])
+    assert a1["ticket"] == a2["ticket"] and len(sc.queue_status(alive=live)) == 1
+    assert sc.dequeue("a", alive=live)["removed"] == 1
+    with pytest.raises(sc.Refused):
+        sc.take_turn("a", alive=live, games=none)
+
+
+def test_unreadable_process_list_waits(L):
+    sc.enqueue("a", "r", ME, "background", alive=live, files=[])
+    def boom(): raise sc.Unknown("x")
+    assert sc.take_turn("a", alive=live, games=boom)["turn"] is False
+
+
+def test_guard_refuses_other_game():
+    assert dbo.guard(111, read=lambda: {"pid": 111})["pid"] == 111
+    with pytest.raises(dbo.NotYours):
+        dbo.guard(111, read=lambda: {"pid": 222})       # red if the guard compared nothing
+
+
+def test_session_pid_reads_vr_headless_state_and_refuses_closed_or_foreign(tmp_path):
+    """The layout vr-headless.py itself writes (state.json, session.processes); review 2026-12-08: the recovered
+    tool read the Skyrim VR install's own session files, which the toolkit never writes."""
+    st = {"mode": "on", "session": {"creator_pid": 5, "processes": [{"ProcessName": "vrserver", "Id": 1},
+                                                                   {"ProcessName": "SkyrimVR", "Id": 4242}]}}
+    (tmp_path / "state.json").write_text(json.dumps(st))
+    assert dbo.session_pid(state_dir=tmp_path) == 4242
+    with pytest.raises(dbo.NotYours):
+        dbo.session_pid(creator=6, state_dir=tmp_path)
+    (tmp_path / "state.json").rename(tmp_path / "state-closed-1.json")         # `off` closes the state file
+    with pytest.raises(dbo.NotYours, match="no active"):
+        dbo.session_pid(state_dir=tmp_path)
+
+
+def test_session_pid_matches_the_state_the_launcher_writes():
+    """Pin the field names to vr-headless.py's own writer, so a rename there cannot strand this tool."""
+    src = (TOOLS / "vr-headless.py").read_text(encoding="utf-8")
+    assert '"creator_pid": os.getpid()' in src and '"processes": []' in src
+    assert 'state_dir() / "state.json"' in src
+
+
+def test_guard_refuses_a_health_answer_without_a_pid():
+    with pytest.raises(dbo.NotYours):
+        dbo.guard(111, read=lambda: {"pid": None})
+
+
+def test_launcher_wait_for_turn_and_timeout(L, monkeypatch):
+    spec = importlib.util.spec_from_file_location("vrh", TOOLS / "vr-headless.py"); vrh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vrh)
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    t = vrh.wait_for_turn("a", "background", "r", "t0", 1, sleep=lambda s: None)
+    assert t["turn"] and sc.Ledger(L).value["active_live_test_owner"] == "a"
+    vrh.release_queued_claims("a")
+    assert all(sc.Ledger(L).value.get(s) is None for s in sc.SLOTS)
+    # timeout path removes the ticket (red if a timed-out waiter keeps blocking the queue)
+    monkeypatch.setattr(sc, "running_games", lambda: ["skyrimvr.exe"])
+    ticks = iter(range(0, 10000, 100))
+    with pytest.raises((RuntimeError, vrh.Refused)):
+        vrh.wait_for_turn("b", "background", "r", None, 1, sleep=lambda s: None, clock=lambda: next(ticks))
+    assert sc.queue_status() == []
+
+
+def test_release_queued_claims_leaves_normal_claims(L):
+    sc.claim("active_live_test_owner", "a", "manual", session="s")
+    spec = importlib.util.spec_from_file_location("vrh", TOOLS / "vr-headless.py"); vrh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vrh)
+    vrh.release_queued_claims("a")
+    assert sc.Ledger(L).value["active_live_test_owner"] == "a"   # red if it released a non-queued claim
+
+
+def test_cli_queue_flags_need_owner_and_queue(L, capsys):
+    spec = importlib.util.spec_from_file_location("vrh", TOOLS / "vr-headless.py"); vrh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vrh)
+    assert vrh.main(["run", "--queue", "--desktop", "background"]) == 2
+    assert "--queue needs --owner" in capsys.readouterr().err
+    assert vrh.main(["run", "--hold", "--owner", "a", "--desktop", "background"]) == 2
+    assert "--hold needs --queue" in capsys.readouterr().err
+    assert sc.queue_status() == []          # nothing was enqueued by a refused command
+
+
+def _vrh():
+    spec = importlib.util.spec_from_file_location("vrh_q", TOOLS / "vr-headless.py")
+    vrh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vrh)
+    return vrh
+
+
+def test_a_busy_lock_during_a_poll_only_delays_the_turn(L, monkeypatch):
+    """Review 2026-12-08: a busy ledger lock threw the waiter out of the queue with a traceback."""
+    vrh = _vrh()
+    monkeypatch.setattr(sc, "enqueue", lambda *a, **k: {"owner": "a"})
+    answers = [sc.Refused("the ledger lock is busy: x"), sc.Unknown("process list"), {"turn": True}]
+
+    def take(owner):
+        r = answers.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    monkeypatch.setattr(sc, "take_turn", take)
+    assert vrh.wait_for_turn("a", "background", "t", None, 5, sleep=lambda s: None)["turn"] is True
+
+
+def test_a_queue_refusal_is_a_clean_refusal_and_removes_the_ticket(L, monkeypatch):
+    vrh = _vrh()
+    removed = []
+    monkeypatch.setattr(sc, "enqueue", lambda *a, **k: {"owner": "a"})
+    monkeypatch.setattr(sc, "take_turn", lambda owner: (_ for _ in ()).throw(sc.Refused("a has no live ticket")))
+    monkeypatch.setattr(sc, "dequeue", lambda owner, **kw: removed.append(owner))
+    with pytest.raises(vrh.Refused, match="no live ticket"):
+        vrh.wait_for_turn("a", "background", "t", None, 5, sleep=lambda s: None)
+    assert removed == ["a"]
+
+
+def test_a_refused_enqueue_is_a_clean_refusal(L, monkeypatch):
+    vrh = _vrh()
+    monkeypatch.setattr(sc, "enqueue", lambda *a, **k: (_ for _ in ()).throw(sc.Refused("pinned elsewhere")))
+    with pytest.raises(vrh.Refused, match="could not join the launch queue: pinned elsewhere"):
+        vrh.wait_for_turn("a", "background", "t", None, 5)
+
+
+def test_a_turn_keeps_a_claim_its_owner_already_held_so_the_run_never_releases_it(L, monkeypatch):
+    """Review 2026-12-08: take_turn relabelled an earlier claim as "queued launch", and the run's cleanup released it."""
+    L.write_text('{"active_shared_config_owner": null, "active_live_test_owner": null}', encoding="utf-8")
+    sc.claim("active_shared_config_owner", "a", "config work", pid=ME)
+    sc.enqueue("a", "test", ME, "background", alive=live, files=[])
+    assert sc.take_turn("a", alive=live, games=lambda: [])["turn"] is True
+    ledger = sc.Ledger(L)
+    assert ledger.details("active_shared_config_owner")["reason"] == "config work"
+    assert ledger.details("active_live_test_owner")["reason"].startswith("queued launch")
+    vrh = _vrh()
+    monkeypatch.setattr(sc, "ledger_path", lambda *a: L)
+    vrh.release_queued_claims("a")
+    after = sc.Ledger(L).value
+    assert after["active_shared_config_owner"] == "a"          # red if the earlier claim was released
+    assert after["active_live_test_owner"] is None
+
+
+def test_a_waiting_poll_does_not_rewrite_the_ledger(L):
+    L.write_text('{"active_shared_config_owner": "other", "active_live_test_owner": null}', encoding="utf-8")
+    sc.enqueue("a", "test", ME, "background", alive=live, files=[])
+    before = L.read_bytes()
+    assert sc.take_turn("a", alive=live, games=lambda: [])["turn"] is False
+    assert L.read_bytes() == before                             # red if every poll saves
+
+
+
+# --------------------------------------------------------------------------- review 2026-12-08, part A #4 #6 #8 #10
+
+PARENT = os.getppid()
+
+
+def test_a_second_process_cannot_share_an_owners_ticket(L):
+    sc.enqueue("a", "test", ME, "background", alive=live, files=[])
+    assert sc.enqueue("a", "test", ME, "background", alive=live, files=[])["pid"] == ME     # same process: re-entrant
+    with pytest.raises(sc.Refused, match="already queued by process"):
+        sc.enqueue("a", "test", PARENT, "background", alive=live, files=[])
+
+
+def test_a_waiter_cleaning_up_removes_only_its_own_ticket(L):
+    sc.enqueue("a", "test", PARENT, "background", alive=live, files=[])
+    assert sc.dequeue("a", alive=live, pid=ME)["removed"] == 0      # another process's ticket stays
+    assert [t["owner"] for t in sc.queue_status(alive=live)] == ["a"]
+    assert sc.dequeue("a", alive=live)["removed"] == 1              # the CLI (a person cancelling) removes it
+
+
+def test_wait_for_turn_dequeues_by_its_own_pid(L, monkeypatch):
+    vrh = _vrh()
+    seen = {}
+    monkeypatch.setattr(sc, "take_turn", lambda owner: (_ for _ in ()).throw(KeyboardInterrupt()))
+    real = sc.dequeue
+    monkeypatch.setattr(sc, "dequeue", lambda owner, **kw: seen.update(kw) or real(owner, **kw))
+    with pytest.raises(KeyboardInterrupt):
+        vrh.wait_for_turn("a", "background", "r", None, 1, sleep=lambda s: None)
+    assert seen.get("pid") == ME
+
+
+def test_claims_of_a_run_go_to_the_pinned_ledger(L, tmp_path, monkeypatch):
+    real = tmp_path / "the-real-ledger.json"
+    real.write_text('{"active_shared_config_owner": "a", "active_live_test_owner": null}', encoding="utf-8")
+    L.write_text('{"active_shared_config_owner": null, "active_live_test_owner": null}', encoding="utf-8")
+    _pin(real)
+    vrh = _vrh()
+    monkeypatch.setenv("SHARED_CLAIMS_LOCK", str(tmp_path / "real.lock"))
+    assert vrh.claim_live_test("a") == "a"
+    assert sc.Ledger(real).value["active_live_test_owner"] == "a"   # red if it claimed in $SHARED_CLAIMS_LEDGER
+    assert sc.Ledger(L).value["active_live_test_owner"] is None
+    vrh.release_live_test("a")
+    assert sc.Ledger(real).value["active_live_test_owner"] is None
+
+
+def test_touch_without_a_ledger_leaves_no_lock_file(tmp_path, monkeypatch):
+    led = tmp_path / "none.json"
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(led))
+    monkeypatch.delenv("SHARED_CLAIMS_LOCK", raising=False)
+    vrh = _vrh()
+    vrh.touch_claim("a")
+    assert list(tmp_path.glob("none*")) == []
+
+
+def test_a_failed_restore_keeps_the_runs_claims(L, monkeypatch):
+    L.write_text('{"active_shared_config_owner": null, "active_live_test_owner": null}', encoding="utf-8")
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "IS_WINDOWS", True)
+    states = iter([None, {"mode": "on", "session": {"processes": []}}])
+    monkeypatch.setattr(vrh, "load_state", lambda: next(states))
+
+    def session(desktop, **_):
+        raise vrh.Refused("restore did not verify")
+    monkeypatch.setattr(vrh, "_run_session", session)
+    with pytest.raises(vrh.Refused):
+        vrh.cmd_run("background")
+    assert sc.Ledger(L).value["active_live_test_owner"] == "vr-headless"   # red if released on a half-restored install
+    assert vrh.RESTORE_UNFINISHED is True
+    marked = sc.Ledger(L).details("active_live_test_owner").get("restore_pending")
+    assert marked and marked.endswith("state.json")          # red if another session could release it by age
+
+
+def test_a_run_refused_before_changing_anything_still_releases(L, monkeypatch):
+    L.write_text('{"active_shared_config_owner": null, "active_live_test_owner": null}', encoding="utf-8")
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "IS_WINDOWS", True)
+    prepared = {"mode": "on", "since": "x"}
+    monkeypatch.setattr(vrh, "load_state", lambda: dict(prepared))   # an `on` made before the run, unchanged
+    monkeypatch.setattr(vrh, "_run_session", lambda desktop, **_: (_ for _ in ()).throw(vrh.Refused("early")))
+    with pytest.raises(vrh.Refused):
+        vrh.cmd_run("background")
+    assert sc.Ledger(L).value["active_live_test_owner"] is None
+    assert vrh.RESTORE_UNFINISHED is False
+
+
+def test_main_keeps_a_queued_turn_when_restore_is_unfinished(L, monkeypatch):
+    vrh = _vrh()
+    released = []
+    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, **k: {"turn": True})
+    monkeypatch.setattr(vrh, "release_queued_claims", lambda owner: released.append(owner))
+
+    def run(desktop, **_):
+        vrh.RESTORE_UNFINISHED = True
+        return 3
+    monkeypatch.setattr(vrh, "cmd_run", run)
+    assert vrh.main(["run", "--owner", "a", "--queue", "--desktop", "background"]) == 3
+    assert released == []                                            # red if the turn is handed on
+    monkeypatch.setattr(vrh, "cmd_run", lambda desktop, **_: 0)
+    vrh.RESTORE_UNFINISHED = False
+    assert vrh.main(["run", "--owner", "a", "--queue", "--desktop", "background"]) == 0
+    assert released == ["a"]
+
+
+def test_hold_prints_the_full_rerun_command_and_exits_10(L, monkeypatch, capsys):
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, **k: {"turn": True})
+    assert vrh.main(["run", "--owner", "a", "--queue", "--hold", "--desktop", "background"]) == 10
+    out = capsys.readouterr().out
+    assert "--desktop background --owner a" in out
+    assert "shared_claims.py restore" not in out              # re-review N7: nothing listed, nothing to restore
+
+
+def test_hold_keeps_the_flags_and_names_restore_when_files_were_listed(L, monkeypatch, capsys, tmp_path):
+    """Re-review N7: the printed next command is the exact one (--park/--emu kept); a declined hold that listed
+    files is told to restore before releasing."""
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, **k: {"turn": True})
+    f = tmp_path / "x.yaml"
+    assert vrh.main(["run", "--owner", "a", "--queue", "--hold", "--test-file", str(f), "--desktop", "background",
+                     "--park", "--emu"]) == 10
+    out = json.loads(capsys.readouterr().out)
+    assert "run --desktop background --park --emu --owner a" in out["next"]
+    # round 2: background --emu refuses until the driver is in place, so the preparation steps come first
+    assert "close Steam, `bash tools/vr-headless.sh on --park --owner a` and `bash tools/vr-headless.sh emu on --owner a`" \
+        in out["next"]
+    assert out["if_declined"].startswith("python tools/shared_claims.py restore --owner a")
+
+
+def test_hold_keeps_force_in_the_next_command(L, monkeypatch, capsys):
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, **k: {"turn": True})
+    assert vrh.main(["run", "--owner", "a", "--queue", "--hold", "--desktop", "current", "--force"]) == 10
+    out = json.loads(capsys.readouterr().out)
+    assert "run `bash tools/vr-headless.sh run --desktop current --force --owner a`" in out["next"]
+    assert "close Steam" not in out["next"]
+
+
+# --------------------------------------------------------------------------- declared test files (user ruling 2026-12-08)
+
+def test_a_test_that_lists_no_files_is_refused_and_a_play_session_is_not(L):
+    for files in (None, "C:/one/file.yaml"):
+        with pytest.raises(sc.Refused, match="must list the files"):
+            sc.enqueue("a", "test", ME, "background", alive=live, files=files)
+    with pytest.raises(sc.Refused, match="absolute"):
+        sc.enqueue("a", "test", ME, "background", alive=live, files=["relative.yaml"])
+    with pytest.raises(sc.Refused, match="play session lists no"):
+        sc.enqueue("a", "play", ME, "background", alive=live, files=["C:/x.yaml"], kind="play")
+    with pytest.raises(sc.Refused, match="unknown launch kind"):
+        sc.enqueue("a", "r", ME, "background", alive=live, files=[], kind="other")
+    sc.enqueue("player", "play", ME, "main", alive=live, kind="play")
+    turn = sc.take_turn("player", alive=live, games=none)
+    assert turn["turn"] and turn["context"] is None
+    for slot in sc.SLOTS:
+        sc.release(slot, "player")
+
+
+def test_a_ticket_from_an_older_queue_without_files_gets_no_turn(L):
+    sc.enqueue("old", "r", ME, "background", alive=live, files=[])
+    v = json.loads(L.read_text())
+    del v[sc.QUEUE][0]["files"], v[sc.QUEUE][0]["kind"]
+    L.write_text(json.dumps(v))
+    with pytest.raises(sc.Refused, match="must list the files"):
+        sc.take_turn("old", alive=live, games=none)
+    assert all(json.loads(L.read_text()).get(slot) is None for slot in sc.SLOTS)
+
+
+def _staged_run(L, tmp_path):
+    config = tmp_path / "live" / "NpcThoughts.yaml"
+    config.parent.mkdir()
+    config.write_bytes(b"enabled: true\ncooldown: 60\nhistory: 35\n")
+    sc.enqueue("t", "test", ME, "background", alive=live, files=[str(config)])
+    turn = sc.take_turn("t", alive=live, games=none)
+    assert turn["turn"] and Path(turn["context"]).is_dir()
+    config.write_bytes(b"enabled: false\ncooldown: 60\nhistory: 35\n")     # the test stages its change
+    sc.seal("t")
+    return config, turn
+
+
+def test_the_turn_backs_up_and_release_waits_for_restore(L, tmp_path):
+    config, turn = _staged_run(L, tmp_path)
+    config.write_bytes(config.read_bytes().replace(b"history: 35", b"history: 50"))   # another session, mid-run
+    for slot in sc.SLOTS:
+        with pytest.raises(sc.Refused, match="not restored yet"):
+            sc.release(slot, "t")
+    with pytest.raises(sc.Refused, match="still running"):
+        sc.restore("t", games=lambda: ["skyrimvr.exe"])
+    report = sc.restore("t", games=none)
+    assert report["merged"] == [str(config)]
+    assert config.read_bytes() == b"enabled: true\ncooldown: 60\nhistory: 50\n"
+    for slot in sc.SLOTS:
+        sc.release(slot, "t")
+    assert all(json.loads(L.read_text()).get(slot) is None for slot in sc.SLOTS)
+
+
+def test_an_unrestored_test_is_never_released_as_stale(L, tmp_path):
+    _staged_run(L, tmp_path)
+    led = sc.Ledger(L)
+    old = "2000-01-01T00:00:00Z"
+    for slot in sc.SLOTS:
+        led.details(slot)["last_activity"] = old
+    led.save(sc.now_utc())
+    gone = lambda pid, start: False
+    row = sc.verdict(sc.Ledger(L), sc.SLOTS[0], alive=gone, games=none)
+    assert row["verdict"] == "restore-unfinished" and "restore --owner t" in row["why"]
+    with pytest.raises(sc.Refused, match="restore-unfinished"):
+        sc.release_stale(sc.SLOTS[0], "someone", alive=gone, games=none)
+
+
+def test_a_backup_that_cannot_be_taken_gives_no_turn(L, tmp_path):
+    folder = tmp_path / "live"
+    folder.mkdir()
+    sc.enqueue("t", "test", ME, "background", alive=live, files=[str(folder)])     # a directory, not a file
+    with pytest.raises(sc.Refused, match="could not be backed up"):
+        sc.take_turn("t", alive=live, games=none)
+    assert all(json.loads(L.read_text()).get(slot) is None for slot in sc.SLOTS)
+    assert [t["owner"] for t in sc.queue_status(alive=live)] == ["t"]
+
+
+def test_seal_and_restore_from_the_command_line(L, tmp_path, capsys):
+    config, _ = _staged_run(L, tmp_path)
+    sc.running_games, saved = (lambda: []), sc.running_games
+    try:
+        assert sc.main(["restore", "--owner", "t"]) == 0
+    finally:
+        sc.running_games = saved
+    assert json.loads(capsys.readouterr().out)["restored"] == [str(config)]
+    assert sc.main(["seal", "--owner", "nobody"]) == 3
+
+
+def test_vr_headless_backs_up_listed_test_files_and_restores_them_before_release(L, tmp_path, monkeypatch, capsys):
+    """User ruling 2026-12-08: a caller (e.g. a Delirium runner) lists the config files its test changes."""
+    vrh = _vrh()
+    config = tmp_path / "SkyrimNet.yaml"
+    config.write_bytes(b"a: 1\nb: 2\nc: 3\n")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    turn = vrh.wait_for_turn("d", "background", "r", "t0", 1, sleep=lambda s: None, files=[str(config)])
+    assert turn["turn"] and turn["files"] == [str(config.resolve())]
+    config.write_bytes(b"a: 9\nb: 2\nc: 3\n")                  # the test stages its change
+    vrh.seal_test_files("d")
+    assert sc.test_files("d")["sealed"]
+    config.write_bytes(b"a: 9\nb: 2\nc: 4\n")                  # another session edits during the run
+    vrh.release_queued_claims("d")                             # not restored yet: the queue keeps the turn
+    assert all(sc.Ledger(L).value.get(s) == "d" for s in sc.SLOTS)
+    monkeypatch.setattr(sc, "running_games", lambda: ["skyrimvr.exe"])
+    vrh.restore_test_files("d")                                # the game still runs: refused, turn kept
+    assert "turn stays held" in capsys.readouterr().err and not sc.test_files("d")["restored"]
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    vrh.restore_test_files("d")
+    assert config.read_bytes() == b"a: 1\nb: 2\nc: 4\n"
+    vrh.release_queued_claims("d")
+    assert all(sc.Ledger(L).value.get(s) is None for s in sc.SLOTS)
+
+
+def test_vr_headless_without_listed_files_seals_and_restores_nothing(L, monkeypatch):
+    vrh = _vrh()
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    vrh.wait_for_turn("e", "background", "r", None, 1, sleep=lambda s: None)
+    assert sc.test_files("e") is None
+    vrh.seal_test_files("e")
+    vrh.restore_test_files("e")
+    vrh.release_queued_claims("e")
+    assert all(sc.Ledger(L).value.get(s) is None for s in sc.SLOTS)
+
+
+def test_cli_test_file_needs_a_path_and_the_queue(L, capsys):
+    vrh = _vrh()
+    assert vrh.main(["run", "--queue", "--owner", "a", "--test-file", "--desktop", "background"]) == 2
+    assert "--test-file needs a path" in capsys.readouterr().err
+    assert vrh.main(["run", "--owner", "a", "--test-file", "C:/x.yaml", "--desktop", "background"]) == 2
+    assert sc.queue_status() == []
+
+
+def test_game_files_are_reset_after_the_run_and_their_live_copy_kept(L, tmp_path, monkeypatch, capsys):
+    """User ruling 2026-12-09: SkyrimNet settings the test's game rewrites go back after the run (not saves)."""
+    vrh = _vrh()
+    settings = tmp_path / "Agents.yaml"
+    settings.write_bytes(b"model: a\n")
+    with pytest.raises(sc.Refused, match="play session lists no"):
+        sc.enqueue("p", "play", ME, "main", alive=live, kind="play", game_files=[str(settings)])
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    turn = vrh.wait_for_turn("g", "background", "r", None, 1, sleep=lambda s: None, game_files=[str(settings)])
+    assert turn["game_files"] == [str(settings.resolve())] and turn["context"]
+    vrh.seal_test_files("g")
+    settings.write_bytes(b"model: rewritten by the game\n")
+    vrh.restore_test_files("g")
+    assert settings.read_bytes() == b"model: a\n"
+    err = capsys.readouterr().err
+    assert err.startswith("RESET: ") and str(Path(turn["context"]) / "0000.after-run") in err
+    assert (Path(turn["context"]) / "0000.after-run").read_bytes() == b"model: rewritten by the game\n"
+    vrh.release_queued_claims("g")
+    assert all(sc.Ledger(L).value.get(s) is None for s in sc.SLOTS)
+
+
+def test_cli_game_file_needs_a_path(L, capsys):
+    vrh = _vrh()
+    assert vrh.main(["run", "--queue", "--owner", "a", "--game-file", "--desktop", "background"]) == 2
+    assert "--game-file needs a path" in capsys.readouterr().err
+
+
+# --- 4.5.0 review fixes (A-H1, A-M4, B8) -----------------------------------------------------------------------------
+
+def test_a_running_test_reads_as_live_not_restore_unfinished(L, tmp_path):
+    """A-H1: while the holder runs, its turn is live (restore pending by design), never an invitation to restore."""
+    _staged_run(L, tmp_path)
+    row = sc.verdict(sc.Ledger(L), sc.SLOTS[0], alive=live, games=none)
+    assert row["verdict"] == "live" and "restores its test files when it finishes" in row["why"]
+    assert "restore --owner" not in row["why"]
+
+
+def test_another_process_cannot_restore_a_running_test(L, tmp_path):
+    config, _ = _staged_run(L, tmp_path)
+    with pytest.raises(sc.Refused, match="still running \\(process"):
+        sc.restore("t", games=none, alive=live, caller=ME + 1)
+    assert config.read_bytes() == b"enabled: false\ncooldown: 60\nhistory: 35\n"     # nothing was put back
+    assert sc.restore("t", games=none, alive=live, caller=ME)["restored"] == [str(config)]   # the holder itself may
+
+
+def test_a_dead_holders_test_can_be_restored_by_another_session(L, tmp_path):
+    config, _ = _staged_run(L, tmp_path)
+    gone = lambda pid, start: False
+    assert sc.restore("t", games=none, alive=gone, caller=ME + 1)["restored"] == [str(config)]
+
+
+def test_a_restored_run_cannot_be_sealed_again(L, tmp_path):
+    _staged_run(L, tmp_path)
+    sc.restore("t", games=none)
+    with pytest.raises(sc.Refused, match="already restored"):
+        sc.seal("t")
+
+
+@pytest.mark.parametrize("name", ["Saves/quicksave.ess", "elsewhere/quicksave.ess", "Saves/quicksave.skse", "profile/save/save_001.xml.gz",
+                                  "My Games/Skyrim VR/SAVES/notes.txt"])
+def test_a_save_is_never_a_test_or_game_file(L, tmp_path, name):
+    """B8: a listed save would be put back after the run; refused at enqueue, as test file and as game file."""
+    save = tmp_path / name
+    with pytest.raises(sc.Refused, match="a save is never"):
+        sc.enqueue("t", "test", ME, "background", alive=live, files=[str(save)])
+    with pytest.raises(sc.Refused, match="a save is never"):
+        sc.enqueue("t", "test", ME, "background", alive=live, files=[], game_files=[str(save)])
+
+
+def test_status_and_restore_read_the_pinned_queue_ledger(L, tmp_path, monkeypatch):
+    """A-M4: on a pinned machine the queue's turns live in the pinned ledger; status/seal/restore read it by default."""
+    real = tmp_path / "real-ledger.json"
+    _pin(real)
+    real.write_text(json.dumps({"updated": None, sc.SLOTS[0]: "q", sc.SLOTS[1]: None,
+                                "claim_details": {sc.key(sc.SLOTS[0]): {"owner": "q", "pid": ME, "pid_start": "x",
+                                                                        "last_activity": "2026-12-09T00:00:00Z"}}}))
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "elsewhere.json"))
+    rows = sc.status(alive=live, games=none)
+    assert rows[0]["owner"] == "q"
+
+
+def test_a_name_only_claim_cannot_take_a_turn_that_backs_up_files(L, tmp_path):
+    """A-L1: the turn's backup is recorded in the claim details; a name-only claim has none, so it is refused."""
+    config = tmp_path / "c.yaml"
+    config.write_bytes(b"a: 1\n")
+    L.write_text(json.dumps({"updated": None, sc.SLOTS[0]: "t", sc.SLOTS[1]: None}))
+    sc.enqueue("t", "test", ME, "background", alive=live, files=[str(config)])
+    with pytest.raises(sc.Refused, match="by name only"):
+        sc.take_turn("t", alive=live, games=none)
+
+
+def test_the_reconfirmed_run_after_hold_takes_over_the_turn(L, tmp_path):
+    """Re-review N2: after `--hold` the waiting process exits; the reconfirmed run rebinds the turn to itself, so the
+    turn reads as live (not restore-unfinished) and another session cannot restore its files mid-test."""
+    config = tmp_path / "c.yaml"
+    config.write_bytes(b"a: 1\n")
+    waiter = ME + 100000
+    sc.enqueue("t", "test", ME, "background", alive=live, files=[str(config)])
+    sc.take_turn("t", alive=live, games=none)
+    led = sc.Ledger(L)
+    for slot in sc.SLOTS:                                   # the turn was taken by the --hold process, now gone
+        led.details(slot).update(pid=waiter, pid_start="gone")
+    led.save(sc.now_utc())
+    gone = lambda pid, start: pid == ME                     # only this (the reconfirmed run's) process runs
+    assert sc.verdict(sc.Ledger(L), sc.SLOTS[0], alive=gone, games=none)["verdict"] == "restore-unfinished"
+    assert sorted(sc.rebind_turn("t", ME, alive=gone)) == sorted(sc.SLOTS)
+    assert sc.verdict(sc.Ledger(L), sc.SLOTS[0], alive=gone, games=none)["verdict"] == "live"
+    with pytest.raises(sc.Refused, match="still running"):
+        sc.restore("t", games=none, alive=gone, caller=ME + 1)
+    assert sc.rebind_turn("t", ME, alive=gone) == []                         # already bound: a no-op
+
+
+def test_a_turn_held_by_a_running_process_is_not_taken_over(L, tmp_path):
+    config = tmp_path / "c.yaml"
+    config.write_bytes(b"a: 1\n")
+    sc.enqueue("t", "test", ME, "background", alive=live, files=[str(config)])
+    sc.take_turn("t", alive=live, games=none)
+    led = sc.Ledger(L)
+    for slot in sc.SLOTS:
+        led.details(slot).update(pid=ME + 100000, pid_start="x")
+    led.save(sc.now_utc())
+    with pytest.raises(sc.Refused, match="held by the running process"):
+        sc.rebind_turn("t", ME, alive=live)
+
+
+def test_restore_give_up_releases_a_file_that_keeps_failing(L, tmp_path, monkeypatch, capsys):
+    """Re-review N3: a persisting OS error keeps the turn held (retry); `restore --give-up` (the user's call) records
+    it under kept, so the turn can be released."""
+    config, _ = _staged_run(L, tmp_path)
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    module = sc._declared_module()
+    monkeypatch.setattr(module, "_replace", lambda *a: (_ for _ in ()).throw(PermissionError("denied")))
+    assert sc.main(["restore", "--owner", "t"]) == 2                      # retryable: nothing recorded as finished
+    assert "DeclaredRetry" in capsys.readouterr().out
+    assert sc.main(["restore", "--owner", "t", "--give-up"]) == 0
+    assert "given up by the user" in json.loads(capsys.readouterr().out)["kept"][str(config)]
+    for slot in sc.SLOTS:
+        sc.release(slot, "t")
+
+
+def test_release_defaults_to_the_pinned_queue_ledger(L, tmp_path, monkeypatch):
+    """Re-review N6: release/touch/release-stale/queue read the queue's own (pinned) ledger by default."""
+    real = tmp_path / "real-ledger.json"
+    _pin(real)
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "elsewhere.json"))
+    sc.claim(sc.SLOTS[0], "q", "work", pid=ME)                 # claim and release share one default (round 2)
+    assert json.loads(real.read_text()).get(sc.SLOTS[0]) == "q"
+    sc.check(sc.SLOTS[0], "q")
+    sc.release(sc.SLOTS[0], "q")
+    assert json.loads(real.read_text()).get(sc.SLOTS[0]) is None
+
+
+def test_a_second_turn_over_an_unrestored_one_is_refused(L, tmp_path):
+    """4.5.0 review F1: a new turn for the same owner while the previous turn's files are unrestored would back up the
+    test's edit as the original and orphan the real backup."""
+    config = tmp_path / "test.ini"
+    config.write_bytes(b"a=1\n")
+    sc.enqueue("t", "test", ME, "first", alive=live, files=[str(config)])
+    sc.take_turn("t", alive=live, games=none)
+    config.write_bytes(b"a=TEST\n")                                          # the test's edit; restore never ran
+    sc.enqueue("t", "test", ME, "second", alive=live, files=[str(config)])
+    with pytest.raises(sc.Refused, match="unfinished earlier turn"):
+        sc.take_turn("t", alive=live, games=none)
+    assert len(list(sc._contexts_dir(L).iterdir())) == 1                    # refused before any second backup
+    report = sc.restore("t", games=none)                                     # the first turn's backup still works
+    assert config.read_bytes() == b"a=1\n", report
+
+
+def test_a_turn_with_an_unfinished_off_is_not_retaken(L, tmp_path):
+    sc.enqueue("t", "test", ME, "first", alive=live, files=[])
+    sc.take_turn("t", alive=live, games=none)
+    state = tmp_path / "state.json"
+    state.write_text("{}", encoding="utf-8")
+    sc.mark_restore_pending("t", state)
+    sc.enqueue("t", "test", ME, "second", alive=live, files=[])
+    with pytest.raises(sc.Refused, match="restoration has not finished"):
+        sc.take_turn("t", alive=live, games=none)
+    state.unlink()
+    assert sc.take_turn("t", alive=live, games=none)["turn"]
+
+
+def test_a_reclaim_keeps_the_turns_restore_obligation(L, tmp_path):
+    """4.5.0 review F2: claiming a slot you already hold must not erase its backed-up files or the queued reason."""
+    config = tmp_path / "test.ini"
+    config.write_bytes(b"a=1\n")
+    sc.enqueue("t", "test", ME, "first", alive=live, files=[str(config)])
+    sc.take_turn("t", alive=live, games=none)
+    before = sc.Ledger(L).details(sc.SLOTS[0])
+    sc.claim(sc.SLOTS[0], "t", "still working")
+    after = sc.Ledger(L).details(sc.SLOTS[0])
+    assert after["context"] == before["context"] and after["reason"] == before["reason"]
+    with pytest.raises(sc.Refused, match="not restored yet"):
+        sc.release(sc.SLOTS[0], "t")
+
+
+def test_a_run_whose_listed_files_were_not_restored_exits_3(L, monkeypatch):
+    """4.5.0 review F4: a failed restore of the listed files keeps the turn and is not exit 0."""
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, **k: {"turn": True})
+    monkeypatch.setattr(vrh, "release_queued_claims", lambda owner: None)
+    monkeypatch.setattr(vrh, "cmd_run", lambda desktop, **_: 0)
+    vrh.RESTORE_UNFINISHED = False
+    monkeypatch.setattr(vrh, "restore_test_files", lambda owner: False)
+    assert vrh.main(["run", "--owner", "a", "--queue", "--desktop", "background"]) == 3
+    monkeypatch.setattr(vrh, "restore_test_files", lambda owner: True)
+    assert vrh.main(["run", "--owner", "a", "--queue", "--desktop", "background"]) == 0
+
+
+def test_restore_test_files_says_whether_it_finished(L, tmp_path, monkeypatch):
+    vrh = _vrh()
+    config = tmp_path / "c.yaml"
+    config.write_bytes(b"a: 1\n")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    vrh.wait_for_turn("h", "background", "r", None, 1, sleep=lambda s: None, files=[str(config)])
+    vrh.seal_test_files("h")
+    monkeypatch.setattr(sc, "running_games", lambda: ["skyrimvr.exe"])
+    assert vrh.restore_test_files("h") is False
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    assert vrh.restore_test_files("h") is True
+    assert vrh.restore_test_files("nobody") is True
+
+
+def test_seal_warns_when_a_listed_test_file_is_unchanged_since_the_turn(L, tmp_path, monkeypatch, capsys):
+    """4.5.0 review F3: only edits made between the turn and the seal are undone; an untouched listed file says so."""
+    vrh = _vrh()
+    edited, untouched = tmp_path / "a.ini", tmp_path / "b.ini"
+    edited.write_bytes(b"a=1\n")
+    untouched.write_bytes(b"b=1\n")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    vrh.wait_for_turn("w", "background", "r", None, 1, sleep=lambda s: None, files=[str(edited), str(untouched)])
+    edited.write_bytes(b"a=TEST\n")
+    vrh.seal_test_files("w")
+    err = capsys.readouterr().err
+    assert "unchanged since the turn began" in err and str(untouched.resolve()) in err
+    assert str(edited.resolve()) not in err
+
+
+def test_a_shared_claims_refusal_in_a_queued_run_is_exit_2_not_a_traceback(L, monkeypatch, capsys):
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, **k: {"turn": True})
+
+    def refuse(desktop, **_):
+        raise sc.Refused("sealed twice")
+    monkeypatch.setattr(vrh, "cmd_run", refuse)
+    monkeypatch.setattr(vrh, "restore_test_files", lambda owner: True)
+    monkeypatch.setattr(vrh, "release_queued_claims", lambda owner: None)
+    assert vrh.main(["run", "--owner", "a", "--queue", "--desktop", "background"]) == 2
+    assert "ERROR: sealed twice" in capsys.readouterr().err
+
+
+def test_a_missing_backup_folder_is_named_not_reported_as_restorable(L, tmp_path):
+    """4.5.0 fix-review nit 3: a deleted backup folder says so instead of pointing at a restore that cannot run."""
+    import shutil
+    config = tmp_path / "c.ini"
+    config.write_bytes(b"a=1\n")
+    sc.enqueue("t", "test", ME, "r", alive=live, files=[str(config)])
+    turn = sc.take_turn("t", alive=live, games=none)
+    shutil.rmtree(turn["context"])
+    with pytest.raises(sc.Refused, match="backup folder .* is gone"):
+        sc.release(sc.SLOTS[0], "t")
+
+
+def test_the_unchanged_warning_never_stops_a_launch(L, tmp_path, monkeypatch, capsys):
+    """4.5.0 fix-review nit 1: an unreadable manifest after the seal skips the advisory warning only."""
+    vrh = _vrh()
+    config = tmp_path / "c.ini"
+    config.write_bytes(b"a=1\n")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    vrh.wait_for_turn("u", "background", "r", None, 1, sleep=lambda s: None, files=[str(config)])
+    real_seal = sc.seal
+
+    def seal_then_lose_the_manifest(*a, **k):
+        rows = real_seal(*a, **k)
+        monkeypatch.setattr(sc, "_owned_context", lambda *a, **k: (_ for _ in ()).throw(OSError("gone")))
+        return rows
+    monkeypatch.setattr(sc, "seal", seal_then_lose_the_manifest)
+    vrh.seal_test_files("u")
+    assert "test_files_sealed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("loss", ["folder", "manifest", "garbled"])
+def test_give_up_closes_a_turn_whose_backup_is_lost(L, tmp_path, loss):
+    """4.5.0 nit review: with the backup gone, only the user's give-up frees the turn, and the loss is recorded."""
+    import shutil
+    config = tmp_path / "c.ini"
+    config.write_bytes(b"a=1\n")
+    sc.enqueue("t", "test", ME, "r", alive=live, files=[str(config)])
+    folder = Path(sc.take_turn("t", alive=live, games=none)["context"])
+    if loss == "folder":
+        shutil.rmtree(folder)
+    elif loss == "manifest":
+        (folder / "manifest.json").unlink()
+    else:
+        (folder / "manifest.json").write_bytes(b"{bad")
+    with pytest.raises(ValueError):
+        sc.restore("t", games=none)                                          # without the user's word: refused
+    report = sc.restore("t", games=none, give_up=True)
+    assert "backup was lost" in report["kept"][str(folder)]
+    assert "backup was lost" in json.loads((folder / "restored.json").read_text())["kept"][str(folder)]
+    for slot in sc.SLOTS:
+        sc.release(slot, "t")
+    assert all(sc.Ledger(L).value.get(s) is None for s in sc.SLOTS)
+
+
+def test_give_up_never_skips_a_readable_backup(L, tmp_path, monkeypatch):
+    config = tmp_path / "c.ini"
+    config.write_bytes(b"a=1\n")
+    sc.enqueue("t", "test", ME, "r", alive=live, files=[str(config)])
+    sc.take_turn("t", alive=live, games=none)
+    module = sc._declared_module()
+    monkeypatch.setattr(module.DeclaredFiles, "restore",
+                        lambda self, give_up=False: (_ for _ in ()).throw(module.DeclaredConflict("refused")))
+    with pytest.raises(module.DeclaredConflict, match="refused"):
+        sc.restore("t", games=none, give_up=True)
+    assert sc.test_files("t")["restored"] is False

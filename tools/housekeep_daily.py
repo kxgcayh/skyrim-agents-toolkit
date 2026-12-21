@@ -116,7 +116,7 @@ def announcement(cfg, now=None) -> str:
         return ("HOUSEKEEP: housekeep's code changed since you approved it, so today's run only PLANS (nothing is "
                 "removed or archived). When it finishes, review {} and approve it.".format(f(cfg, "REVIEW")))
     return ("HOUSEKEEP: today's cleanup (toolkit housekeep, approved version {}) starts now in the background -- low "
-            "priority, no windows, at most {} min. It archives finished work to {} and applies a plan made just now by the "
+            "priority, no windows; no new step starts after {} min (one already running finishes). It archives finished work to {} and applies a plan made just now by the "
             "code version you approved (you approved the code, not this list); "
             "nothing in use, no saves. Summary at the next session start; log: {}.".format(
                 cfg["approved_sha256"][:8], cfg["daily_minutes"], cfg["archive_root"], f(cfg, "LOG")))
@@ -171,7 +171,8 @@ def write_alerts(doc, cfg):
 
 
 def run(cfg, dry=False, now=None) -> str:
-    """Plan, then (approved code only) apply within daily_minutes. Returns the one-line summary for the next session."""
+    """Plan, then (approved code only) apply within daily_minutes, counted from the end of planning (a plan longer
+    than the box once left every action deferred, day after day). Returns the one-line summary for the next session."""
     now = time.time() if now is None else now
     stamp = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M")
     f(cfg, "STAMP").parent.mkdir(parents=True, exist_ok=True)

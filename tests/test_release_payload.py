@@ -77,6 +77,11 @@ def pristine(tmp_path_factory):
     # Native test sources are part of the build kit, including its nested tests/ folder.
     shutil.copytree(REPO / "tools/resaver-plus/additions", root / "tools/resaver-plus/additions",
                     dirs_exist_ok=True)
+    # The vendored CodeHair ships its own tests/ (pinned by tools/codehair.lock.json); copy_repo drops every tests/.
+    shutil.copytree(REPO / "tools/vendor/codehair/tests", root / "tools/vendor/codehair/tests", dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    if (root / "scripts" / "codehair-lock.py").exists():    # maintainer-only, excluded by build_release_zip.EXCLUDE
+        (root / "scripts" / "codehair-lock.py").unlink()
     shutil.rmtree(root / ".github")
     shutil.rmtree(root / "docs" / "superpowers")
     if (root / "docs" / "REVIEW-SCOPE.md").exists():
@@ -255,6 +260,12 @@ BREAKS = {
         "guard files match GUARD-FILES.sha256"),
     "guard-file-dropped": (lambda r: (r / "tools" / "skyguard" / "self_rules.py").unlink(),
                            "guard files match GUARD-FILES.sha256"),
+    "codehair-edited": (lambda r: (r / "tools/vendor/codehair/codehair/rules.py").write_bytes(
+        (r / "tools/vendor/codehair/codehair/rules.py").read_bytes() + b"\n# edited\n"),
+        "vendored CodeHair bytes and inventory"),
+    "mod-verify-missing": (lambda r: (r / "tools" / "mod-verify.py").unlink(), "tools/mod-verify.py present"),
+    "codehair-lock-tool-shipped": (lambda r: (r / "scripts" / "codehair-lock.py").write_text("# maintainer only\n"),
+                                   "scripts/codehair-lock.py NOT shipped"),
 }
 
 

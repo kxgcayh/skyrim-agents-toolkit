@@ -731,3 +731,87 @@ def test_refresh_docs_without_a_template_leaves_the_file_alone(game_dir):
     assert doc.read_bytes() == filled
     assert "no template to rebuild CLAUDE.md from" in r.stdout
     assert not (game_dir / ".claude" / "backups" / "docs").exists()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_setup_preserves_extra_save_folders(tmp_path, legacy):
+    from conftest import make_game
+    game = make_game(tmp_path)
+    config = game / (".claude/skyrim-paths.env" if legacy else "skyrim-paths.env")
+    config.parent.mkdir(parents=True, exist_ok=True)
+    extra = [
+        (tmp_path / "Extra $Saves").as_posix(),
+        (tmp_path / "Player's Saves \u0141\u00f3d\u017a").as_posix(),
+    ]
+    quote = lambda value: "'" + value.replace("'", "'\\''") + "'"
+    config.write_text("".join(f"SKYRIM_SAVE_DIRS={quote(path)}\n" for path in extra), encoding="utf-8")
+
+    for _ in range(2):
+        r = run_setup(game)
+        assert r.returncode == 0, r.stdout + r.stderr
+        _, recorded = _read_paths_config(game)
+        assert recorded.file["SKYRIM_SAVE_DIRS"] == tuple(extra)
+
+
+@pytest.mark.parametrize("original", [b'SKYRIM_SAVE_DIRS="$UNRESOLVED_SAVE_FOLDER"\n', b"# \xff\n"],
+                         ids=["invalid-value", "not-utf8"])
+def test_setup_keeps_paths_file_when_extra_save_folders_cannot_be_read(tmp_path, original):
+    from conftest import make_game
+    game = make_game(tmp_path)
+    config = game / "skyrim-paths.env"
+    config.write_bytes(original)
+
+    r = run_setup(game)
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "Could not read the configured SKYRIM_SAVE_DIRS" in r.stdout + r.stderr
+    assert config.read_bytes() == original
+
+
+# ---------------------------------------------------------------- SE/AE store builds (parity audit 2026-12-09)
+
+def _loadorder_dir(game):
+    line = next(l for l in (game / "skyrim-paths.env").read_text(encoding="utf-8").splitlines()
+                if l.startswith("SKYRIM_LOADORDER_DIR="))
+    return line.split("=", 1)[1].strip("'\"").replace("\\", "/")
+
+
+@pytest.mark.parametrize("marker,folder", [
+    ("goggame-1711230643.info", "Skyrim Special Edition GOG"),
+    ("Galaxy64.dll", "Skyrim Special Edition GOG"),
+    ("EOSSDK-Win64-Shipping.dll", "Skyrim Special Edition EPIC"),
+    (None, "Skyrim Special Edition"),
+])
+def test_se_store_builds_get_their_own_folder(tmp_path, marker, folder):
+    """The GOG and Epic builds of SE/AE write under 'Skyrim Special Edition GOG' / '... EPIC' (SKSE64
+    SAVE_FOLDER_NAME); setup wrote the Steam name, so plugins.txt was looked for where it does not exist."""
+    from conftest import make_game
+    game = make_game(tmp_path, exe="SkyrimSE.exe")
+    if marker:
+        (game / marker).write_bytes(b"")
+    local = tmp_path / "Local"
+    local.mkdir()
+    r = run_setup(game, env_overrides={"LOCALAPPDATA": str(local)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _loadorder_dir(game).endswith("/" + folder), _loadorder_dir(game)
+
+
+def test_a_steam_build_with_a_stray_store_file_keeps_the_steam_folder(tmp_path):
+    from conftest import make_game
+    game = make_game(tmp_path, exe="SkyrimSE.exe")
+    (game / "steam_api64.dll").write_bytes(b"")
+    (game / "Galaxy64.dll").write_bytes(b"")
+    local = tmp_path / "Local"
+    local.mkdir()
+    r = run_setup(game, env_overrides={"LOCALAPPDATA": str(local)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _loadorder_dir(game).endswith("/Skyrim Special Edition"), _loadorder_dir(game)
+
+
+def test_an_existing_store_folder_decides_when_no_store_file_is_present(tmp_path):
+    from conftest import make_game
+    game = make_game(tmp_path, exe="SkyrimSE.exe")
+    local = tmp_path / "Local"
+    (local / "Skyrim Special Edition EPIC").mkdir(parents=True)
+    r = run_setup(game, env_overrides={"LOCALAPPDATA": str(local)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _loadorder_dir(game).endswith("/Skyrim Special Edition EPIC"), _loadorder_dir(game)

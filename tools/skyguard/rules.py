@@ -207,6 +207,39 @@ RULES = {
         'Use creationflags=CREATE_NO_WINDOW (0x08000000), optionally | CREATE_NEW_PROCESS_GROUP (0x200): the child still outlives the caller.'
     ),
     },
+    # 2026-12-09: a command that itself starts Skyrim, its SKSE loader or SteamVR, outside the shared launch queue
+    # (tools/skyguard/queue_launch.py; user ruling: narrowly blocking, the instructions are the main protection).
+    'S-LAUNCH-OUTSIDE-QUEUE': {
+        "decision": 'deny',
+        "hook": 'protect-bash',
+        "legacy": False,
+        "prefixes": [],
+        "template": (
+        'Blocked: this starts the game or SteamVR itself ({op}), outside the shared launch queue.' + '\n'
+        'VR: `python tools/vr-headless.py run --desktop <choice> --owner NAME --queue`; SE/AE: `python tools/skyrim-launch.py run --owner NAME --queue`; a play session: the user starts it.'
+    ),
+    },
+    # 2026-12-09: an edit to a game file (SkyrimNet settings) a running test holds; its restore resets the file
+    'W-GAME-FILE-HELD': {
+        "decision": 'deny',
+        "hook": 'protect-files',
+        "legacy": False,
+        "prefixes": [],
+        "template": (
+        'Blocked: a running test holds {op} and resets it to its original after the game closes, so this edit would be undone.' + '\n'
+        'Edit it after the test has finished (`python tools/shared_claims.py status`), or ask the user.'
+    ),
+    },
+    'S-GAME-FILE-HELD': {
+        "decision": 'deny',
+        "hook": 'protect-bash',
+        "legacy": False,
+        "prefixes": [],
+        "template": (
+        'Blocked: a running test holds {op} and resets it to its original after the game closes, so this write would be undone.' + '\n'
+        'Write it after the test has finished (`python tools/shared_claims.py status`), or ask the user.'
+    ),
+    },
     'S-RELATIVE-UNKNOWN': {
         "decision": 'advise',
         "hook": 'protect-bash',

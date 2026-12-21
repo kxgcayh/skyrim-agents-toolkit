@@ -12,7 +12,7 @@ A modded Skyrim installation. This fork targets Skyrim on PC (SE and AE). This f
 ## Key Paths
 
 - **Game root**: `{{GAME_ROOT}}/`
-- **User INI configs**: `{{CONFIG_DIR}}/` (Skyrim.ini, SkyrimVR.ini, SkyrimPrefs.ini)
+- **User INI configs**: `{{CONFIG_DIR}}/` (Skyrim.ini, SkyrimPrefs.ini; VR: SkyrimVR.ini)
 - **Load order**: `{{LOADORDER_DIR}}/loadorder.txt` and `plugins.txt`
 - **SKSE plugins**: `Data/SKSE/Plugins/`
 - **Mod data**: `Data/` (ESPs, BSAs, meshes, textures, scripts)
@@ -47,9 +47,11 @@ All under `tools/`:
 - **ReSaver CLI**: headless save queries/cleaning; write ops need `--apply` and write a new file (skill `skyrim-save`).
 - **cosave-info**: SKSE co-save survey (Python 3); sits next to its `.ess`.
 - **skyrim-winner**: authority on record winners across active load order (needs xeditlib; skill `triage-and-conflicts`).
-- Use DevBench for live game work. Check pause requirements in skill `devbench` before asking the user to close a menu. Verify the result in-game.
+- Use DevBench for live game work (pausing: skill `devbench`); verify in-game. **Launch only via the queue**, with user approval
+  (Windows: VR `vr-headless.sh`, SE/AE `skyrim-launch.py`; exact commands: skill `devbench`); nothing else may start Skyrim or
+  SteamVR. Off Windows the user starts the game.
 
-> **Note**: only papyrus-triage and crash-triage are bundled (Python 3, no install). How to install and verify the rest: `docs/installing-tools.md`.
+> **Note**: only papyrus-triage, crash-triage and cosave-info are bundled (Python 3, no install). How to install and verify the rest: `docs/installing-tools.md`.
 
 ## Where the rest lives
 
@@ -68,7 +70,8 @@ any agent can read one directly. Read the skill BEFORE the work:
 | update or add a mod, incl. a master others depend on | skill `mod-update-check` |
 | publish a new version of your own mod | skill `mod-release-review` (handed over = shipped) |
 | work with archives, audio, MCM menus or saves | skills `skyrim-bsa`, `skyrim-audio`, `skyrim-mcm`, `skyrim-save` |
-| create a mod, summarize a plugin, or port a mod to VR | skills `create-mod`, `inspect-esp`, `port-to-vr` |
+| create a mod, summarize a plugin, or port a mod to AE or VR | skills `create-mod`, `inspect-esp`, `port-to-ae`, `port-to-vr` |
+| find out why a quest is stuck or will not start | skill `quest-doctor` |
 | build an SKSE plugin or read a binary | skill `skyrim-skse`, and the toolchain skills beside it |
 | install or verify an optional tool, or set up the Nexus API key | `docs/installing-tools.md` |
 | use the Linux devcontainer | `docs/container-vs-windows.md` |
@@ -89,7 +92,7 @@ any agent can read one directly. Read the skill BEFORE the work:
 
 Settings load in this order (later overrides earlier):
 1. `Skyrim.ini` -- base settings
-2. `SkyrimVR.ini` -- VR-specific overrides
+2. `SkyrimVR.ini` -- VR only, overrides
 3. `SkyrimPrefs.ini` -- user preferences (loaded last)
 
 ## Nexus Mod Research (Standing Rule)
@@ -247,6 +250,12 @@ Few prompts by design (`docs/safety-philosophy.md`). **Check the guards are aliv
   permanent delete needs the user's OK; a tool's own temp files are exempt.
 - **Never push CPU, RAM, free disk, disk I/O or GPU past 80% of the machine**, counting what already runs.
   Measure first; if it won't fit, wait, shrink or ask. Stress tests: idle priority, time-boxed, not one worker per core.
+- **No visible helper windows.** Helpers you start (tests, scans, watchers) never pop up a console or
+  take focus: start them hidden (Windows: `CREATE_NO_WINDOW`); never poll by launching shells.
+- **Tool updates are expected.** Check a minimum version or a capability, never an exact one; record
+  versions as provenance. Block a newer tool only for a named, evidenced incompatibility; never downgrade unasked.
+- **Never open a running app's database** (e.g. SkyrimNet's), not even read-only: a reader's lock can make
+  the app's own writes fail and be lost. While it runs use its live interface (API, dashboard, logs).
 - **Safety improvement loop:** after a session, near-miss or surprise, ask whether a guard rule, protection or
   knowledgebase entry would have caught it, unprompted; record proposals under "Hook Candidates" in `KNOWLEDGEBASE.local.md`.
 - **Audit trail:** on agents with hooks, edit-tool changes are backed up to `.claude/backups/` (script writes are not);
@@ -325,6 +334,10 @@ Worked examples: `kb/engine-and-combat.md`, *Stagger & Bleed — Vanilla Alignme
 Every in-game test cycle costs the user real time. Burn your own tokens on verification so theirs aren't wasted on avoidable trial-and-error.
 
 ---
+
+## Reporting Toolkit Defects
+
+A verified defect in this toolkit (not a mod): offer to file it at https://github.com/WingedGuardian/skyrim-ai-assistant-toolkit/issues. Search existing issues first; file only once the user agrees. Give repro, expected vs actual and the version; no secrets or private paths.
 
 ## Core Working Principle: Cognitive Co-Pilot, Not Order-Taker
 
