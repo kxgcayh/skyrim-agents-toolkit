@@ -27,6 +27,8 @@ Upstream's own notes: https://github.com/WingedGuardian/skyrim-ai-assistant-tool
 
 - **oar-priorities (new):** `tools/oar-priorities.py` lists Open Animation Replacer and DAR submods that share a priority
   in the active MO2 profile, those replacing the same animation first (read-only).
+- **mco2bfco (new):** `tools/mco2bfco.py` converts a humanoid MCO animation pack to BFCO (file names and annotations) with
+  serde-hkx's `hkxc`. Dry run by default; `--out` takes a new folder only, and a rename onto an existing file is refused.
 - `docs/skse-cross-compile-macos.md`: three more traps (host-only `.exe` tools, ARM64 linking, devirtualized calls).
 
 ## v4.4.1 — 2026-12-05
