@@ -1530,7 +1530,7 @@ fi
 # A fresh clone and an existing one both end on local branch main at the pin, tracking origin/main.
 # An existing clone is moved only when that loses nothing: no uncommitted changes, no unpushed commits.
 SURFER_REPO="git@github.com:kxgcayh/nexusmods-surfer.git"
-SURFER_COMMIT="343790fbea34b2bca89f1a32c6ea080c07a12dfa"
+SURFER_COMMIT="1fb269c3b0012afb36f04d8ac1dc45aaeb1838da"
 SURFER_DIR="$TOOLKIT_DIR/tools/nexusmods-surfer"
 SURFER_RC=""
 surfer_git() { GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" git -C "$SURFER_DIR" "$@"; }
