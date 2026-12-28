@@ -154,7 +154,7 @@ Install them into the `tools/` folder in your game directory; the setup prompt w
   - Verify: `7z` (or `7zz`) with no arguments prints `7-Zip 26.00` on its first line.
 - **nexusmods-surfer** — reads nexusmods.com pages (description, requirements, files, changelogs, permissions, posts, bug reports) as JSON, past the Cloudflare check that makes WebFetch/WebSearch return 403. It also downloads files, reads forum topics and messages, and fills mod pages you own (dry run unless `--save`). Complements `tools/nexus.sh`: the API has no comments, bug reports or permissions.
   - **Private repository** (`git@github.com:kxgcayh/nexusmods-surfer.git`): access is granted per person. Contact the toolkit maintainer (GitHub: kxgcayh) to be added, and have an SSH key on your GitHub account.
-  - Acquire, pinned to commit `28069d9a730a7d223a02beb1cc72ee4745cdaee1`: `bash setup.sh --with-surfer` (clones into `tools/nexusmods-surfer/`, gitignored, and leaves local branch `main` at the pin, tracking `origin/main`; a clone that fails says why and setup exits 1).
+  - Acquire, pinned to commit `621395e7c5d15330c03726aa81b9dd19e5fa7656`: `bash setup.sh --with-surfer` (clones into `tools/nexusmods-surfer/`, gitignored, and leaves local branch `main` at the pin, tracking `origin/main`; a clone that fails says why and setup exits 1).
   - Update to a newer pin: re-run `bash setup.sh --with-surfer`. It fetches and moves `main` to the pin only when that
     loses nothing; it refuses (exit 1, nothing moved) on uncommitted changes to tracked files, on commits on local
     `main` that are not on `origin/main`, and on a detached HEAD holding commits no pushed branch has. Your other

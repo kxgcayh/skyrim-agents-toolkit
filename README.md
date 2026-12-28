@@ -156,7 +156,7 @@ None of these are bundled; setup walks you through any you pick.
 - **PyFFI** -- LE-format NIF geometry (PyFFI 2.2.3 + setuptools 84.0.0, hash-locked: `python -m pip install --only-binary=:all: --require-hashes -r tools/requirements-tools.lock`)
 - **PyNifly** -- SSE BSTriShape + animation authoring (download `io_scene_nifly.zip` of release **V27.2.0** and check its SHA-256 against docs/installing-tools.md *Pinned downloads*; a release zip, not a repo clone — the compiled DLL ships only in the release zip; no build)
 - **Blender (headless) / NifSkope** -- NIF mesh repair + render verification (large external apps; Blender 4.2.9 LTS and NifSkope v2.0.dev9, hashes in docs/installing-tools.md *Pinned downloads*)
-- **nexusmods-surfer** -- reads nexusmods.com pages (description, permissions, posts, bug reports) past Cloudflare as JSON. **Private repo**: contact the maintainer (GitHub: kxgcayh) for access, then `bash setup.sh --with-surfer` (pinned commit `28069d9`; steps in docs/installing-tools.md)
+- **nexusmods-surfer** -- reads nexusmods.com pages (description, permissions, posts, bug reports) past Cloudflare as JSON. **Private repo**: contact the maintainer (GitHub: kxgcayh) for access, then `bash setup.sh --with-surfer` (pinned commit `621395e`; steps in docs/installing-tools.md)
 - **ReSaver CLI** -- headless `.ess` save parse / cross-reference / clean / changeform-level diagnostics (ReSaver
   **6.0.643** from **Nexus mod 5031** / FallrimTools into `tools/resaver-cli/`, `ReSaver.jar` and `lib/` checked
   against docs/installing-tools.md *Pinned downloads* by `bash tools/resaver-cli.sh verify`; requires **JDK 17+**, JDK
